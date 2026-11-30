@@ -4,7 +4,6 @@
 source("R/common_functions.R")
 suppressMessages({library(DBI); library(dplyr)})
 con <- duck_connect(memory_limit = "12GB", threads = 8)
-on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
 options(width = 200)
 sink("output/control_group_audit.txt", split = TRUE)
 
@@ -99,3 +98,4 @@ q("Favourites, by group and item type", sprintf("
   SELECT g.grp, item_type, count(DISTINCT f.hashed_id) users, count(*) n_items
   FROM read_parquet(%s) f JOIN grp g USING (hashed_id) GROUP BY ALL ORDER BY ALL", f_fav))
 sink()
+DBI::dbDisconnect(con, shutdown = TRUE)
