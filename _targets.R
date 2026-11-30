@@ -166,24 +166,18 @@ list(
   tar_target(favorites_replayed_file,     make_favorites_replayed_file(streams_users_file, "fixed",
                                                                        horizons_months = censoring_horizons),
              format = "file", repository = "local"),
-  tar_target(favorites_replayed_file_old, make_favorites_replayed_file(streams_users_file, "old",
-                                                                       horizons_months = censoring_horizons),
-             format = "file", repository = "local"),
   # (~65M user x song rows: kept as a local parquet directory, not loaded in R)
-  tar_target(ltfs_summary,         summarise_like_at_first_sight(c(fixed = favorites_replayed_file, 
-                                                                   old = favorites_replayed_file_old)),
+  # Left-censoring: "fixed" logic only. The original ("old") logic was compared
+  # during the code audit (notes/code_audit.md, bug 2: the fix drops 7.7M of
+  # 60.9M user x song pairs, 12.7%) and removed from the pipeline 2026-11-30;
+  # make_favorites_replayed_file(..., "old") still computes it if needed.
+  tar_target(ltfs_summary,         summarise_like_at_first_sight(c(fixed = favorites_replayed_file)),
              repository = "local", format = "file"),
   tar_target(gg_ltfsight,          plot_like_at_first_sight(favorites_replayed_file, .what = "raw"), 
              repository = "local", format = "file"),
   tar_target(gg_ltfsight_zoomed,   plot_like_at_first_sight(favorites_replayed_file, .what = "raw", .zoomed = TRUE), 
              repository = "local", format = "file"),
-  tar_target(gg_ltfsight_zoomed_old, plot_like_at_first_sight(favorites_replayed_file_old, .what = "raw", .zoomed = TRUE,
-                                                              .suffix = "_oldlogic"), 
-             repository = "local", format = "file"),
   tar_target(gg_ltfsight_dev,      plot_like_at_first_sight(favorites_replayed_file, .what = "by_device"),
-             repository = "local", format = "file"),
-  tar_target(gg_ltfsight_dev_old,  plot_like_at_first_sight(favorites_replayed_file_old, .what = "by_device",
-                                                            .suffix = "_oldlogic"),
              repository = "local", format = "file"),
   tar_target(gg_replay_aft_loved,  plot_replay_after_loved(favorites_replayed_file),
              repository = "local", format = "file"),

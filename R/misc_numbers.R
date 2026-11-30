@@ -58,19 +58,13 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
               description = str_glue("Per-user average share of labels (plot_pl_annotations metric): {category}"))),
     "desc_stats$cats")
 
-  # Like at first sight, no right-censoring correction (both left-censoring logics)
+  # Like at first sight, no right-censoring correction (left-censoring logic "fixed")
   ls <- readr::read_csv(ltfs_summary_file[1], show_col_types = FALSE) %>%
     mutate(sub = subset_slug[subset]) %>%
     pivot_longer(-c(logic, subset, sub), names_to = "metric")
   add(transmute(ls, name = str_glue("ltfs_{logic}_{sub}_{metric}"), value,
                 description = str_glue("{metric}; {subset}; left-censoring logic {logic}; no right-censoring correction")),
       "ltfs_summary (output/like_at_first_sight_summary.csv)")
-  w <- ls %>% filter(sub == "all", metric == "n_user_songs") %>% select(logic, value) %>% deframe()
-  add(tibble(name = c("ltfs_leftcens_pairs_dropped", "ltfs_leftcens_share_pairs_dropped"),
-             value = c(w[["old"]] - w[["fixed"]], 1 - w[["fixed"]] / w[["old"]]),
-             description = c("User x song pairs dropped by the left-censoring fix (old - fixed)",
-                             "Share of user x song pairs dropped by the left-censoring fix")),
-      "ltfs_summary")
 
   # Right-censoring variants; "ltfs_main_*" = the variant flagged main
   lc <- ltfs_censoring %>%
