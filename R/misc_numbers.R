@@ -36,7 +36,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                               groundtruth_summary, editorial_shares, editorial_accounts, editorial_misc,
                               genre_div, playlists_socdem,
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
-                              sorting_numbers = NULL){
+                              sorting_numbers = NULL, playlist_types_numbers = NULL){
   out <- list()
   add <- function(df, source) out[[length(out) + 1]] <<-
     mutate(df, name = as.character(name), value = as.numeric(value), description = as.character(description),
@@ -192,6 +192,8 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                   value, description = str_glue("{variable} {coalesce(group, term, '')}: {statistic}")),
       "playlists_socdem")
 
+  # Playlist types for RQ2 (R/analyse_playlist_types.R)
+  if(!is.null(playlist_types_numbers)) add(playlist_types_numbers, "playlist_types_numbers (types_table, type_prevalence, liked_share, played_scope)")
   # Dynamics of the like, sources of replays (R/analyse_like_dynamics.R)
   if(!is.null(like_dynamics_numbers))
     add(like_dynamics_numbers, "like_dynamics_numbers (like_hazard, never_liked_survival, first_play_like_rates, replays_by_source, context_mapping)")

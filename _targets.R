@@ -140,7 +140,7 @@ list(
   # ISEI: frozen snapshot (make_isei_data() needs an interactive Google login).
   # Re-read every run (cheap); downstream only reruns if the snapshot changed.
   tar_target(isei,                 read_isei_snapshot(), cue = tar_cue(mode = "always")),
-  # Not used downstream:
+  # Liked songs etc. (used by liked_share):
   tar_target(favorites,            make_favorites_data(users = users)),
   tar_target(volume_play_files,    list_volume_play_files(), format = "rds"),
   tar_target(volume_play,          make_volume_play_data(volume_play_files$Key)),
@@ -285,6 +285,22 @@ list(
                                     repository = "local", format = "file"),
 
 
+  # Playlist types for RQ2 (R/analyse_playlist_types.R) ------
+  tar_target(types_table,           make_playlist_types_table(desc_stats), repository = "local"),
+  tar_target(type_prevalence,       summarise_type_prevalence(playlists), format = "rds", repository = "local"),
+  tar_target(gg_type_prevalence,    plot_type_prevalence(type_prevalence), repository = "local", format = "file"),
+  tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites),
+                                    repository = "local"),
+  tar_target(gg_liked_share,        plot_liked_share_by_type(liked_share), repository = "local", format = "file"),
+  # Plays from playlists (own and others): scope of the title fetch + annotation
+  tar_target(played_playlists,      make_played_playlists(streams_ctx_file, context_family_map, playlists_raw,
+                                                          editorial_raw_file),
+                                    format = "rds", repository = "local"),
+  tar_target(played_scope,          summarise_played_playlists_scope(played_playlists, playlists, editorial),
+                                    repository = "local"),
+  tar_target(playlist_types_numbers, misc_playlist_types(types_table, type_prevalence, liked_share, played_scope),
+                                    repository = "local"),
+
   # Supplementary analysis ------
   tar_target(desc_stats,            compute_descriptive_stats(playlists, users, users_playlists),
                                     format = "rds"),
@@ -396,7 +412,8 @@ list(
                                       playlists_socdem = playlists_socdem,
                                       like_dynamics_numbers = like_dynamics_numbers,
                                       regimes_numbers = regimes_numbers,
-                                      sorting_numbers = sorting_numbers)),
+                                      sorting_numbers = sorting_numbers,
+                                      playlist_types_numbers = playlist_types_numbers)),
   tar_target(misc_numbers_csv,      write_misc_numbers(misc_numbers),
                                     repository = "local", format = "file")
 
