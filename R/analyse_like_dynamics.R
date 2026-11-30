@@ -72,10 +72,10 @@ resolve_stream_context_cols <- function(streams_schema, stream_context_cols){
 }
 
 # Local extract with the detailed context ------
-# Same rows as make_streams_users_file() (respondents, is_listened = 1, songs,
+# Same rows as make_streams_users_file() (sample users, is_listened = 1, songs,
 # 2018+), plus context_detail and context_id (normalised strings). Kept as a
 # separate extract so that the existing targets do not depend on the guessed
-# column names. Respondents are taken from the existing local extract (no
+# column names. Users are taken from the existing local extract (no
 # download of the `users` target).
 make_streams_ctx_file <- function(streaming_data_files, streams_users_file, streams_schema,
                                   stream_context_cols, path = "data/temp/streams_ctx", max_attempts = 3){
