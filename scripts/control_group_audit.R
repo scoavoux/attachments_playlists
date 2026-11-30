@@ -62,10 +62,12 @@ for(nm in c("short", "long")){
            mode(country) modal_country
     FROM read_parquet(%s) WHERE is_listened = 1 GROUP BY hashed_id", nm, files))
   q(paste("Modal country of plays, by group:", nm), sprintf("
-    SELECT g.grp, coalesce(c.modal_country, 'NA') modal_country, count(*) n
-    FROM ctry_%s c JOIN grp g USING (hashed_id) GROUP BY ALL
-    QUALIFY row_number() OVER (PARTITION BY g.grp ORDER BY count(*) DESC) <= 8
-    ORDER BY g.grp, n DESC", nm))
+    WITH t AS (SELECT g.grp, coalesce(c.modal_country, 'NA') modal_country, count(*) n
+               FROM ctry_%s c JOIN grp g USING (hashed_id)
+               GROUP BY g.grp, coalesce(c.modal_country, 'NA'))
+    SELECT * FROM t
+    QUALIFY row_number() OVER (PARTITION BY grp ORDER BY n DESC) <= 8
+    ORDER BY grp, n DESC", nm))
   q(paste("Share of plays in FR, by group:", nm), sprintf("
     SELECT g.grp,
       CASE WHEN share_fr = 0 THEN '0' WHEN share_fr < .5 THEN '<.5'
