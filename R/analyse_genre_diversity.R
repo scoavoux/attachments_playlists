@@ -409,12 +409,20 @@ summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlist
        plot_data = bind_rows(purrr::map(res, "plot_data")))
 }
 
+# Main text: all labelled playlists only (a playlist counts in every type it
+# has a label for). Appendix (by_subset = TRUE): all labelled vs single-label
+# playlists. No caption on the figure: sample and genre definition go in the
+# figure caption of the paper/deck (playlists with genre_div_min_tracks to
+# genre_div_max_tracks tracks, >= genre_div_min_coverage of tracks with a
+# genre; song main genre, else album, else artist).
 plot_genre_diversity_by_type <- function(genre_div, filename = "output/genre_diversity_by_type.png",
-                                         genre_def = "main"){
+                                         genre_def = "main", by_subset = FALSE){
   set_ggplot_options()
   gd <- genre_def
   d <- genre_div$plot_data %>%
-    filter(.data$genre_def == gd) %>%
+    filter(.data$genre_def == gd)
+  if(!by_subset) d <- filter(d, subset == "All labelled playlists (multi-label)")
+  d <- d %>%
     select(subset, category, `Dominant genre share` = dominant_share,
            `Genre diversity (Hurlbert's PIE)` = pie) %>%
     pivot_longer(-c(subset, category), names_to = "measure") %>%
@@ -424,11 +432,9 @@ plot_genre_diversity_by_type <- function(genre_div, filename = "output/genre_div
            category = fct_rev(category))
   gg <- ggplot(d, aes(value, category, fill = family)) +
     geom_boxplot(outlier.shape = NA) +
-    facet_grid(subset ~ measure, scales = "free_x") +
-    labs(x = "", y = "", fill = "",
-         caption = with(genre_div$params, str_glue(
-           "Personal playlists with {min_tracks}-{max_tracks} tracks and >= {100 * min_coverage}% of tracks with a genre (Deezer item metadata: song main genre, else album, else artist)."))) +
+    (if(by_subset) facet_grid(subset ~ measure, scales = "free_x") else facet_wrap(~measure, scales = "free_x")) +
+    labs(x = "", y = "", fill = "") +
     theme(legend.position = "bottom")
-  ggsave(filename, gg, width = 10, height = 7)
+  ggsave(filename, gg, width = 10, height = ifelse(by_subset, 7, 4.5))
   filename
 }

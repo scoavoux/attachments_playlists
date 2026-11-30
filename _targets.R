@@ -263,6 +263,10 @@ list(
                                     format = "rds"),
   tar_target(gg_genre_div,          plot_genre_diversity_by_type(genre_div),
                                     repository = "local", format = "file"),
+  # Appendix: all labelled vs single-label playlists
+  tar_target(gg_genre_div_subsets,  plot_genre_diversity_by_type(genre_div, by_subset = TRUE,
+                                      filename = "output/genre_diversity_by_type_subsets.png"),
+                                    repository = "local", format = "file"),
 
   # Editorial playlists (scraped public Deezer playlists; kept on S3 in records_w3/playlists_editorial/, not in
   # the public repo; downloaded to data/editorial/, which is gitignored) ------
