@@ -440,3 +440,32 @@ plot_context_around_like <- function(context_around_like, filename = "output/con
   ggsave(filename, gg, width = 9, height = 4.5)
   filename
 }
+
+# Single-panel version for the deck. .like_type = NULL pools likes at first
+# sight and later likes (counts summed, shares recomputed); beware that ranks
+# < 0 then only contain later likes, while ranks >= 0 are dominated by likes at
+# first sight (composition change at 0). .like_type = "later" keeps the same
+# songs on both sides of the like.
+plot_context_around_like_single <- function(context_around_like, .like_type = NULL,
+                                            filename = "output/context_around_like_single.png"){
+  set_ggplot_options()
+  d <- context_around_like
+  if(!is.null(.like_type)) d <- filter(d, like_type %in% .like_type)
+  d <- d %>%
+    group_by(rel_rank, context_4) %>%
+    summarize(n = sum(n), .groups = "drop") %>%
+    group_by(rel_rank) %>%
+    mutate(share = n / sum(n)) %>%
+    ungroup() %>%
+    filter(context_4 %in% c("organic", "edito", "reco_algo")) %>%
+    mutate(context = recode_device(context_4))
+  gg <- ggplot(d, aes(rel_rank, share, colour = context)) +
+    geom_vline(xintercept = 0, linetype = 2) +
+    geom_line() + geom_point() +
+    scale_y_continuous(labels = scales::percent, limits = c(0, NA)) +
+    labs(x = "Play rank relative to the like (0 = play at which the song is liked)",
+         y = "Share of plays", colour = "Context of play") +
+    theme(legend.position = "bottom")
+  ggsave(filename, gg, width = 8, height = 5)
+  filename
+}

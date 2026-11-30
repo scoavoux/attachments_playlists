@@ -199,6 +199,13 @@ list(
   tar_target(context_around_like,  make_context_around_like(streams_users_file)),
   tar_target(gg_context_around_like, plot_context_around_like(context_around_like),
              repository = "local", format = "file"),
+  # Single-panel versions for the deck: pooled, and later likes only
+  tar_target(gg_context_around_like_pooled, plot_context_around_like_single(context_around_like,
+               filename = "output/context_around_like_pooled.png"),
+             repository = "local", format = "file"),
+  tar_target(gg_context_around_like_later, plot_context_around_like_single(context_around_like, .like_type = "later",
+               filename = "output/context_around_like_later.png"),
+             repository = "local", format = "file"),
   
   
   # Playlist use ------
