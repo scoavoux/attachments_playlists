@@ -316,6 +316,8 @@ list(
                                                      filename = "output/like_hazard_by_source.png"),
                                     repository = "local", format = "file"),
   tar_target(never_liked_survival,  summarise_never_liked_survival(like_dynamics), repository = "local"),
+  tar_target(gg_lasting_love,       plot_lasting_love(never_liked_survival, censoring_main_variant),
+                                    repository = "local", format = "file"),
   tar_target(first_play_like_rates, summarise_first_play_like_rates(like_dynamics), repository = "local"),
   tar_target(replays_by_source,     summarise_replays_by_source(like_dynamics), repository = "local"),
   tar_target(gg_replays_by_source,  plot_replays_by_source(replays_by_source, censoring_main_variant),

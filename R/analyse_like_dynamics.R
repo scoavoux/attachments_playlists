@@ -393,6 +393,42 @@ summarise_never_liked_survival <- function(like_dynamics, filename = "output/nev
   res
 }
 
+# "Lasting love" figure for the deck: share of user x song pairs played at
+# least k times within the horizon of the variant (12 months after the first
+# play by default), for songs liked at their first play vs never liked. Later
+# likes are left out: they have >= 2 plays by construction (replays before the
+# like). Survival S(k) = share of pairs with >= k plays, from the
+# n_plays_distribution table (counts capped at 200).
+lasting_love_survival <- function(never_liked_survival, variant = "fixed_horizon_12m",
+                                  groups = c("first_sight", "never_liked")){
+  never_liked_survival %>%
+    filter(table == "n_plays_distribution", .data$variant == .env$variant, group %in% groups) %>%
+    mutate(k = as.integer(str_remove(level, fixed("+")))) %>%
+    group_by(group) %>% arrange(k, .by_group = TRUE) %>%
+    mutate(surv = 1 - lag(cum_share, default = 0)) %>% ungroup() %>%
+    select(group, k, surv)
+}
+
+plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m",
+                              filename = "output/lasting_love.png"){
+  set_ggplot_options()
+  d <- lasting_love_survival(never_liked_survival, variant) %>%
+    filter(k <= 100) %>%
+    mutate(group = factor(group, levels = c("first_sight", "never_liked"),
+                          labels = c("Liked at first play", "Never liked")))
+  gg <- ggplot(d, aes(k, surv, colour = group)) +
+    geom_line(linewidth = 1) +
+    geom_point(data = filter(d, k %in% c(1, 2, 5, 10, 20, 50, 100))) +
+    scale_x_log10(breaks = c(1, 2, 5, 10, 20, 50, 100)) +
+    scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+    labs(x = "Number of plays in the 12 months after the first play (log scale)",
+         y = "Share of songs played at least x times", colour = NULL,
+         caption = str_glue("User x song pairs first played at least 12 months before the end of the data. Variant: {variant}.")) +
+    theme(legend.position = "bottom")
+  ggsave(filename, gg, width = 8, height = 5)
+  filename
+}
+
 # A3. Like rate by context of the first play ------
 # Among all pairs: P(like at play 1 | first-play context) and P(ever liked |
 # first-play context) (ever = within the window, or within H for the
@@ -480,7 +516,13 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
   s2 <- sv %>% filter(table == "replay_composition") %>%
     transmute(variant, name0 = str_glue("{slugify(group)}_{dim}_{slugify(level)}_share"), value = share,
               d = str_glue("{group}: share of plays with {dim} = {level}"))
-  sv <- bind_rows(s1, s2)
+  s3 <- bind_rows(lapply(unique(never_liked_survival$variant), function(v)
+    lasting_love_survival(never_liked_survival, v, groups = c("first_sight", "later", "liked", "never_liked")) %>%
+      mutate(variant = v))) %>%
+    filter(k %in% c(2, 5, 10, 20)) %>%
+    transmute(variant, name0 = str_glue("{slugify(group)}_share_pairs_ge_{k}_plays"), value = surv,
+              d = str_glue("share of {group} pairs with >= {k} plays (lasting love figure)"))
+  sv <- bind_rows(s1, s2, s3)
   sv <- bind_rows(sv %>% filter(variant == main_variant) %>% mutate(variant = "main"), sv) %>%
     transmute(name = str_glue("survival_{vs(variant)}_{name0}"), value,
               description = str_glue("Never-liked survival, {vlab(variant)}: {d}"))
