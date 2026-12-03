@@ -148,7 +148,10 @@ list(
   tar_target(volume_play,          make_volume_play_data(volume_play_files$Key)),
 
   # Playlists data
-  tar_target(playlists_raw,        make_playlist_data(users = users)),
+  tar_target(automatic_favourites_file, fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
+                                                      "data/temp/automatic_favourites_ids.csv"),
+                                    format = "file", repository = "local"),
+  tar_target(playlists_raw,        make_playlist_data(users = users, automatic_favourites_file)),
   tar_target(unique_titles,        make_playlists_unique_titles(playlists = playlists_raw), format = "file", repository = "local"),
   # Not used downstream:
   tar_target(tracklists,           make_tracklist_data(playlists = playlists_raw)),

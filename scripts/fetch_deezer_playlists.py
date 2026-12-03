@@ -79,7 +79,7 @@ def main():
     ids = [i for i in ids if i.isdigit()]
     done = set()
     if os.path.exists(a.out):
-        with open(a.out) as h:
+        with open(a.out, errors="replace") as h:   # a line may be cut mid-character
             for line in h:
                 try: done.add(json.loads(line)["id"])
                 except ValueError: pass   # line cut by an interruption: fetched again

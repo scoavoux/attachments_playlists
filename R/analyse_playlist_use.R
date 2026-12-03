@@ -96,7 +96,10 @@ plot_noplaylists_socdem <- function(users_playlists, .type = c("ridge", "boxplot
 }
 
 # Favourites playlists are automatically created by Deezer, not by the user.
-favorites_playlists_titles <- c("Loved tracks", "Loved Tracks", "Coups de cœur")
+# The last three: checked 2026-12-03 with the API's is_loved_track flag (no handmade playlist among the readable ones).
+# "Coup de coeur" and its variants are handmade playlists: keep them.
+favorites_playlists_titles <- c("Loved tracks", "Loved Tracks", "Coups de cœur",
+                                "Favourite tracks", "Favorite Tracks", "Canciones favoritas")
 filter_personal_playlists <- function(playlists){
   filter(playlists, !(title %in% favorites_playlists_titles))
 }

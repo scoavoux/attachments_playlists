@@ -302,14 +302,23 @@ make_isei_data <- function(survey_raw){
 # R object, not a file, so it re-downloaded the 285 MB file on every run.
 playlists_key <- "records_w3/playlists_data/RECORDS_hashed_user_playlists.parquet"
 
-make_playlist_data <- function(users){
+# Deezer's automatic favourites lists are recognised by title downstream
+# (favorites_playlists_titles), but some have no title in the raw file or were
+# renamed. Those ids are listed in automatic_favourites_file (found with
+# scripts/find_automatic_favourites.R, checked with the API's is_loved_track
+# flag) and get the automatic title here, so that every title filter catches them.
+make_playlist_data <- function(users, automatic_favourites_file){
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   duckdb::duckdb_register(con, "users_ids", dplyr::distinct(dplyr::select(users, hashed_id)))
   sql <- sprintf("
-    SELECT DISTINCT p.playlist_id, p.title, p.hashed_id
+    SELECT DISTINCT p.playlist_id,
+      CASE WHEN a.playlist_id IS NOT NULL THEN 'Favourite tracks' ELSE p.title END AS title, p.hashed_id
     FROM read_parquet('%s') p
-    SEMI JOIN users_ids u ON p.hashed_id = u.hashed_id", s3_uri(playlists_key))
+    SEMI JOIN users_ids u ON p.hashed_id = u.hashed_id
+    LEFT JOIN (SELECT DISTINCT CAST(playlist_id AS BIGINT) AS playlist_id
+               FROM read_csv('%s', header = true, all_varchar = true)) a ON p.playlist_id = a.playlist_id",
+    s3_uri(playlists_key), automatic_favourites_file)
   # DISTINCT: 191 playlists appear twice (same id, user and title) in the raw file
   tibble::as_tibble(DBI::dbGetQuery(con, sql))
 }
