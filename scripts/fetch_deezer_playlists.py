@@ -87,8 +87,11 @@ def main():
     print(f"{len(ids)} ids, {len(done)} already fetched, {len(todo)} to do", flush=True)
     t0, n, count = time.time(), 0, collections.Counter()
     with open(a.out, "a") as h, cf.ThreadPoolExecutor(24) as ex:
-        if h.tell() and open(a.out, "rb").read()[-1:] != b"\n":
-            h.write("\n")
+        if h.tell():   # last line cut by an interruption
+            with open(a.out, "rb") as b:
+                b.seek(-1, os.SEEK_END)
+                if b.read() != b"\n":
+                    h.write("\n")
         for k in range(0, len(todo), 500):   # chunks: bounded memory
             for fut in cf.as_completed([ex.submit(fetch, i, a.meta_only, accounts) for i in todo[k:k + 500]]):
                 r = fut.result(); n += 1

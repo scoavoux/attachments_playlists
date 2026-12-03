@@ -23,12 +23,14 @@ list_played_playlists <- function(con, f_ctx, f_grp, f_pl){
         AND context_type ILIKE '%%playlist%%' AND TRY_CAST(context_id AS BIGINT) > 0
       GROUP BY ALL", f))
   }
+  # sorted in R: ORDER BY is not reliable here (preserve_insertion_order = false in duck_connect())
   dbGetQuery(con, sprintf("
     WITH p AS (SELECT playlist_id, sum(n) AS n_plays, count(DISTINCT hashed_id) AS n_users FROM pu GROUP BY playlist_id),
     have AS (SELECT DISTINCT playlist_id FROM read_parquet('%s'))
     SELECT CAST(p.playlist_id AS VARCHAR) AS playlist_id, CAST(n_plays AS DOUBLE) AS n_plays,
            CAST(n_users AS DOUBLE) AS n_users, h.playlist_id IS NOT NULL AS have_it
-    FROM p LEFT JOIN have h USING (playlist_id) ORDER BY n_plays DESC, playlist_id", f_pl))
+    FROM p LEFT JOIN have h USING (playlist_id)", f_pl)) %>%
+    arrange(desc(n_plays), playlist_id)
 }
 
 summarise_missing <- function(res){
