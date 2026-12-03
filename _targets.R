@@ -34,7 +34,9 @@ genre_div_min_coverage <- 0.8
 # gold standard (e.g. hand-coded editorial titles): add an entry to gold_sets
 # (long CSV: title, cat, valeur).
 gold_sets <- list(
-  users_handcoded = list(file = "data/groundtruth_reconciliation.csv", domain = "users")
+  # kept on S3 (records_w3/playlists_annotations_gold/), not in the public repo; downloaded to data/ (gitignored)
+  users_handcoded = list(file = "data/groundtruth_reconciliation.csv", domain = "users",
+                         s3_key = "records_w3/playlists_annotations_gold/groundtruth_reconciliation.csv")
   # editorial_handcoded = list(file = "../editorial_annotation/gold/editorial_gold.csv", domain = "editorial")
 )
 classifier_models <- list(
@@ -229,7 +231,8 @@ list(
   tar_target(playlists_socdem,      summarise_playlists_by_socdem(users_playlists)),
 
   # Classifier quality (R/classifier_diagnostics.R) ------
-  tar_target(gold_files,            purrr::map_chr(gold_sets, "file"),
+  tar_target(gold_files,            purrr::map_chr(gold_sets, function(g)
+                                      if(!is.null(g$s3_key)) fetch_s3_file(g$s3_key, g$file) else g$file),
                                     format = "file", repository = "local"),
   tar_target(gold_standards,        { gold_files; read_gold_standards(gold_files, gold_sets) }),
   # local annotation files of the models (tracked so that changes trigger a rebuild)

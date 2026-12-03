@@ -54,3 +54,8 @@ rsconnect/
 data/temp/
 # Inputs downloaded from S3 (not for the public repo)
 data/editorial/
+
+# Hand-coded annotation workbook (playlist titles: personal data, never commit)
+data/Playlists annotation.xlsx
+data/annotation/
+data/groundtruth_reconciliation.csv
