@@ -94,12 +94,8 @@ context_source_rules <- list(
 own_playlist_detail_pattern <- NULL
 context_detail_max_levels   <- 40L   # detailed contexts kept as such in the tables, the rest lumped
 hazard_max_rank             <- 20L   # like hazard by play rank 1..20, then 21+
-# Share of listening going to liked songs (make_liked_listening()). Raw column
-# with the listening time of a play: listening_time (BIGINT, in all 19 files
-# per streams_schema). UNIT ASSUMED SECONDS, PI to confirm (check
-# output/listening_time_diagnostics.csv). Per-user shares: users with at least
-# liked_listening_min_plays plays in the cell.
-stream_time_col             <- "listening_time"
+# Share of plays going to liked songs (make_liked_listening()). Per-user
+# shares: users with at least liked_listening_min_plays plays in the cell.
 liked_listening_min_plays   <- 100
 # Archiving regimes (R/analyse_regimes.R): EXPLORATORY, thresholds to discuss.
 # Three-way typology (2026-11-19, agreed with the PI): shares of plays from the
@@ -382,20 +378,15 @@ list(
                                     repository = "local"),
 
   # Share of listening going to liked songs (D, R/analyse_like_dynamics.R):
-  # per user, plays / listening time / distinct songs of liked songs, then
-  # medians, quartiles and pooled shares (output/liked_listening_share.csv).
-  # Third pass over the 19 raw files: the streams_ctx_file extract + listening_time.
-  tar_target(streams_time_file,     make_streams_time_file(streaming_data_files, streams_users_file, streams_schema,
-                                                           stream_context_cols, time_col = stream_time_col),
-                                    format = "file", repository = "local"),
-  tar_target(liked_listening,       make_liked_listening(streams_time_file, context_mapping, playlists_raw, favorites,
+  # per user, plays and distinct songs of liked songs, then medians, quartiles
+  # and pooled shares (output/liked_listening_share.csv). Reuses streams_ctx_file.
+  tar_target(liked_listening,       make_liked_listening(streams_ctx_file, context_mapping, playlists_raw, favorites,
                                                          get_window_end(streams_overview),
-                                                         horizons_months = censoring_horizons,
-                                                         time_col = stream_time_col),
+                                                         horizons_months = censoring_horizons),
                                     format = "rds", repository = "local"),
   tar_target(liked_listening_share, summarise_liked_listening(liked_listening, min_plays = liked_listening_min_plays),
                                     repository = "local"),
-  tar_target(liked_listening_numbers, misc_liked_listening(liked_listening_share, liked_listening$time_diag,
+  tar_target(liked_listening_numbers, misc_liked_listening(liked_listening_share,
                                                            main_variant = censoring_main_variant),
                                     repository = "local"),
 

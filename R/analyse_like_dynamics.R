@@ -554,11 +554,9 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
 # "never-liked songs get ~1 play, liked songs ~10": per user, then summarised
 # across users,
 #  (1) share of the user's plays that are plays of liked songs,
-#  (2) share of the user's listening TIME spent on liked songs (raw column
-#      `listening_time`, present in all 19 stream files according to
-#      streams_schema; UNIT ASSUMED SECONDS, PI to confirm: see
-#      output/listening_time_diagnostics.csv),
-#  (3) share of the distinct songs the user played that are liked.
+#  (2) share of the distinct songs the user played that are liked.
+# (Listening time dropped on 2026-12-05: it tracks the number of plays closely
+# and needed a second full stream extract.)
 # Overall, by context_4 (organic / edito / reco_algo / NA) and by source (the
 # 7 categories of assign_context_sources()).
 #
@@ -576,7 +574,7 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
 #                   during which the song was (first) liked (rank n > L, as
 #                   nlisten_after_clicked_love). The play of the like and
 #                   the plays before it count as plays of a non-liked song.
-#                   For songs (3), "liked" = replayed at least once after the
+#                   For songs (2), "liked" = replayed at least once after the
 #                   like.
 #  - fav_or_click : fav or click_ever (upper bound: union of the snapshot and
 #                   of the likes observed in the logs).
@@ -591,75 +589,18 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
 #                   liked = liked within H). censoring_main_variant is the
 #                   main population for click_ever / click_after.
 #
-# Input: a stream extract with the columns of streams_ctx_file plus the time
-# column (make_streams_time_file()); time_col = NULL runs on streams_ctx_file
-# with plays only.
+# Input: streams_ctx_file.
 # Returns a list: users (one row per variant x user x dim x level: counts of
-# plays / songs / time, total and liked by definition) and time_diag (counts
-# of plays by bin of the time column, all plays).
-
-# Third pass over the 19 raw files: same rows and columns as
-# make_streams_ctx_file() plus `listening_time`. A copy (not a change) of
-# make_streams_ctx_file() so that streams_ctx_file and its many downstream
-# targets are not invalidated.
-make_streams_time_file <- function(streaming_data_files, streams_users_file, streams_schema,
-                                   stream_context_cols, time_col = "listening_time",
-                                   path = "data/temp/streams_ctx_time", max_attempts = 3){
-  colmap <- resolve_stream_context_cols(streams_schema, stream_context_cols)
-  keys <- streaming_data_files$Key
-  miss <- setdiff(keys, colmap$key)
-  if(length(miss)) stop("streams_schema does not cover: ", paste(miss, collapse = ", "), " (rerun streams_schema)")
-  no_time <- setdiff(keys, streams_schema$key[streams_schema$column_name == time_col])
-  if(length(no_time)) stop("Column ", time_col, " missing in: ", paste(no_time, collapse = ", "))
-  unlink(path, recursive = TRUE)
-  dir.create(path, recursive = TRUE, showWarnings = FALSE)
-  for(i in seq_along(keys)){
-    cm <- colmap[colmap$key == keys[i], ]
-    is_long <- stringr::str_detect(keys[i], "streams_long")
-    out <- file.path(path, sprintf("part_%02d.parquet", i))
-    sql <- sprintf("
-      COPY (
-        SELECT hashed_id, ts_listen, %s, click_loved, CAST(context_4 AS VARCHAR) AS context_4,
-          CAST(\"%s\" AS VARCHAR) AS context_detail,
-          coalesce(CAST(TRY_CAST(\"%s\" AS BIGINT) AS VARCHAR), CAST(\"%s\" AS VARCHAR)) AS context_id,
-          TRY_CAST(\"%s\" AS DOUBLE) AS listening_time
-        FROM read_parquet('%s')
-        WHERE is_listened = 1 AND ts_listen >= 1514764800 %s
-          AND hashed_id IN (SELECT hashed_id FROM u)
-      ) TO '%s' (FORMAT parquet, COMPRESSION zstd)",
-      ifelse(is_long, "song_id", "media_id AS song_id"), cm$detail, cm$id, cm$id, time_col,
-      s3_uri(keys[i]), ifelse(is_long, "", "AND media_type = 'song'"), out)
-    for(attempt in seq_len(max_attempts)){
-      ok <- tryCatch({
-        con <- duck_connect()
-        DBI::dbExecute(con, "SET http_timeout = 60000; SET http_retries = 5;")
-        DBI::dbExecute(con, sprintf("CREATE TEMP TABLE u AS SELECT DISTINCT hashed_id FROM read_parquet('%s/*.parquet')",
-                                    streams_users_file))
-        DBI::dbExecute(con, sql)
-        TRUE
-      }, error = function(e){ message("Attempt ", attempt, " failed for ", keys[i], ": ", conditionMessage(e)); FALSE },
-      finally = try(DBI::dbDisconnect(con, shutdown = TRUE), silent = TRUE))
-      if(ok) break
-      if(attempt == max_attempts) stop("Could not extract ", keys[i])
-    }
-  }
-  path
-}
+# plays and songs, total and liked by definition).
 
 liked_definitions <- c("fav", "click_ever", "click_after", "fav_or_click")
 
 make_liked_listening <- function(streams_file, context_mapping, playlists_raw, favorites, window_end,
-                                 horizons_months = c(6, 12), time_col = "listening_time",
-                                 n_buckets = 32, user_subset = NULL){
+                                 horizons_months = c(6, 12), n_buckets = 32, user_subset = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   variants <- c(list(all_plays = NULL, none = NULL),
                 as.list(setNames(hz, paste0("fixed_horizon_", names(hz), "m"))))
-  has_time <- !is.null(time_col)
-  # ctx_annotate_sql + the time column (NULL if plays only)
-  annotate <- sub("SELECT s0.uid,", sprintf("SELECT s0.uid, %s AS lt,",
-                                            if(has_time) paste0("CAST(s0.", time_col, " AS DOUBLE)") else "CAST(NULL AS DOUBLE)"),
-                  ctx_annotate_sql, fixed = TRUE)
   fav <- favorites %>% filter(item_type == "song") %>%
     transmute(hashed_id, song_id = suppressWarnings(as.numeric(as.character(item_id)))) %>%
     filter(!is.na(song_id)) %>% distinct()
@@ -674,20 +615,18 @@ make_liked_listening <- function(streams_file, context_mapping, playlists_raw, f
              fav_or_click = "(is_fav OR LH IS NOT NULL)")
   agg_sql <- paste(purrr::imap_chr(flags, function(f, d) sprintf("
       CAST(count(*) FILTER (WHERE %1$s) AS DOUBLE) AS n_plays_%2$s,
-      CAST(sum(lt) FILTER (WHERE %1$s) AS DOUBLE) AS time_%2$s,
       CAST(count(DISTINCT song_id) FILTER (WHERE %1$s) AS DOUBLE) AS n_songs_%2$s", f, d)), collapse = ",")
   res <- fr_bucket_loop(streams_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
-                        extra_cols = c("context_detail", "context_id", if(has_time) time_col),
-                        setup = setup, annotate_sql = annotate,
+                        extra_cols = c("context_detail", "context_id"),
+                        setup = setup, annotate_sql = ctx_annotate_sql,
                         fun = function(con, kept, b){
     DBI::dbExecute(con, "DROP TABLE IF EXISTS p; DROP TABLE IF EXISTS pl;")
     # all plays (the left-censoring selection is the flag is_kept below, the
     # same condition as fr_kept_sql("fixed"); rank n is the same since kept
-    # pairs keep all their plays). Negative times are treated as missing.
+    # pairs keep all their plays).
     DBI::dbExecute(con, "
       CREATE TEMP TABLE p AS
       SELECT uid, song_id, ts_listen, click_loved, context_4, source,
-        CASE WHEN lt >= 0 THEN lt END AS lt,
         row_number() OVER (PARTITION BY uid, song_id ORDER BY ts_listen) AS n
       FROM s")
     DBI::dbExecute(con, "
@@ -710,36 +649,23 @@ make_liked_listening <- function(streams_file, context_mapping, playlists_raw, f
       }
       DBI::dbGetQuery(con, sprintf("
         WITH pv AS (
-          SELECT p.uid, p.song_id, p.n, p.context_4, p.source, p.lt, pl.is_fav, %s AS LH
+          SELECT p.uid, p.song_id, p.n, p.context_4, p.source, pl.is_fav, %s AS LH
           FROM p JOIN pl USING (uid, song_id)
           WHERE %s)
         SELECT '%s' AS variant, uid,
           CASE WHEN GROUPING(context_4) = 0 THEN 'context_4' WHEN GROUPING(source) = 0 THEN 'source' ELSE 'all' END AS dim,
           CASE WHEN GROUPING(context_4) = 0 THEN context_4 WHEN GROUPING(source) = 0 THEN source ELSE 'all' END AS level,
           CAST(count(*) AS DOUBLE) AS n_plays,
-          CAST(count(lt) AS DOUBLE) AS n_plays_with_time,
-          CAST(sum(lt) AS DOUBLE) AS time_total,
           CAST(count(DISTINCT song_id) AS DOUBLE) AS n_songs,
           %s
         FROM pv
         GROUP BY GROUPING SETS ((uid), (uid, context_4), (uid, source))", lh, where, v, agg_sql))
     }) %>% bind_rows()
-    # distribution of the time column (to check its unit), all plays
-    time_diag <- DBI::dbGetQuery(con, "
-      SELECT CASE WHEN lt IS NULL THEN 'missing_or_negative' WHEN lt = 0 THEN '0'
-                  WHEN lt <= 30 THEN '(0,30]' WHEN lt <= 60 THEN '(30,60]' WHEN lt <= 120 THEN '(60,120]'
-                  WHEN lt <= 300 THEN '(120,300]' WHEN lt <= 600 THEN '(300,600]'
-                  WHEN lt <= 1800 THEN '(600,1800]' WHEN lt <= 3600 THEN '(1800,3600]' ELSE '>3600' END AS bin,
-        CAST(count(*) AS DOUBLE) AS n_plays, CAST(sum(lt) AS DOUBLE) AS sum_time
-      FROM p GROUP BY ALL")
-    list(users = users, time_diag = time_diag)
+    users
   })
-  time_diag <- bind_rows(purrr::map(res, "time_diag")) %>%
-    group_by(bin) %>% summarize(n_plays = sum(n_plays), sum_time = sum(sum_time, na.rm = TRUE), .groups = "drop") %>%
-    mutate(share_plays = n_plays / sum(n_plays), share_time = sum_time / sum(sum_time))
   # uid is bucket-local but unique over the whole run (fr_bucket_loop numbers
   # all users once); no hashed_id leaves DuckDB.
-  list(users = as_tibble(bind_rows(purrr::map(res, "users"))), time_diag = time_diag, has_time = has_time)
+  list(users = as_tibble(bind_rows(res)))
 }
 
 # Summary across users. Per-user shares are computed for users with at least
@@ -748,30 +674,25 @@ make_liked_listening <- function(streams_file, context_mapping, playlists_raw, f
 # Also, pooled: plays per liked song vs per non-liked song (the contrast the
 # shares make tangible).
 summarise_liked_listening <- function(liked_listening, min_plays = 100,
-                                      filename = "output/liked_listening_share.csv",
-                                      filename_time = "output/listening_time_diagnostics.csv"){
+                                      filename = "output/liked_listening_share.csv"){
   u <- liked_listening$users
   long <- bind_rows(lapply(liked_definitions, function(d)
-    u %>% transmute(variant, uid, dim, level, n_plays, n_plays_with_time, time_total, n_songs, definition = d,
+    u %>% transmute(variant, uid, dim, level, n_plays, n_songs, definition = d,
                     n_plays_liked = .data[[paste0("n_plays_", d)]],
-                    time_liked = coalesce(.data[[paste0("time_", d)]], 0),
                     n_songs_liked = .data[[paste0("n_songs_", d)]])))
   q <- function(x, p) if(length(x)) unname(quantile(x, p, na.rm = TRUE)) else NA_real_
   res <- long %>%
     mutate(share_plays = n_plays_liked / n_plays,
-           share_time = ifelse(time_total > 0, time_liked / time_total, NA_real_),
            share_songs = n_songs_liked / n_songs) %>%
     group_by(variant, definition, dim, level) %>%
     summarize(
       n_users_any = n(),
       n_users = sum(n_plays >= min_plays),
       pooled_share_plays = sum(n_plays_liked) / sum(n_plays),
-      pooled_share_time = if(sum(time_total, na.rm = TRUE) > 0) sum(time_liked) / sum(time_total, na.rm = TRUE) else NA_real_,
       pooled_share_songs = sum(n_songs_liked) / sum(n_songs),
       plays_per_song_liked = sum(n_plays_liked) / sum(n_songs_liked),
       plays_per_song_not_liked = (sum(n_plays) - sum(n_plays_liked)) / (sum(n_songs) - sum(n_songs_liked)),
-      share_plays_with_time = sum(n_plays_with_time) / sum(n_plays),
-      across(c(share_plays, share_time, share_songs),
+      across(c(share_plays, share_songs),
              list(mean = ~mean(.x[n_plays >= min_plays], na.rm = TRUE),
                   p10 = ~q(.x[n_plays >= min_plays], .1), p25 = ~q(.x[n_plays >= min_plays], .25),
                   median = ~q(.x[n_plays >= min_plays], .5), p75 = ~q(.x[n_plays >= min_plays], .75),
@@ -783,41 +704,35 @@ summarise_liked_listening <- function(liked_listening, min_plays = 100,
            # songs (3) for click_after = songs replayed after the like
            note = ifelse(definition == "click_after", "liked = plays strictly after the like play; songs = replayed after the like", NA_character_)) %>%
     arrange(variant, definition, dim, level)
-  if(!liked_listening$has_time) res <- mutate(res, across(contains("share_time"), ~NA_real_))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)
-  write_csv(liked_listening$time_diag, filename_time)
   res
 }
 
 # Misc numbers: overall and by context_4 / source, for the populations that
 # fit each definition (fav and fav_or_click: all_plays; click_*: the main
 # censoring variant, duplicated under "main", and all_plays), plus the
-# distribution of the time column (to check its unit).
-misc_liked_listening <- function(liked_listening_share, time_diag, main_variant = "fixed_horizon_12m"){
+
+misc_liked_listening <- function(liked_listening_share, main_variant = "fixed_horizon_12m"){
   d <- liked_listening_share %>%
     filter(variant %in% c("all_plays", main_variant), dim %in% c("all", "context_4", "source")) %>%
     filter(!(variant == main_variant & definition %in% c("fav", "fav_or_click")))
   d <- bind_rows(d %>% filter(variant == main_variant) %>% mutate(variant = "main"), d)
-  metrics <- c("pooled_share_plays", "pooled_share_time", "pooled_share_songs",
+  metrics <- c("pooled_share_plays", "pooled_share_songs",
                "plays_per_song_liked", "plays_per_song_not_liked", "n_users",
                "user_share_plays_p25", "user_share_plays_median", "user_share_plays_p75", "user_share_plays_mean",
-               "user_share_time_p25", "user_share_time_median", "user_share_time_p75",
                "user_share_songs_p25", "user_share_songs_median", "user_share_songs_p75",
                "user_share_majority_plays_liked")
   vlab <- function(v) ifelse(v == "main", paste0("MAIN ESTIMATE (", main_variant, ")"), v)
   out <- d %>% select(variant, definition, dim, level, min_plays, all_of(metrics)) %>%
     pivot_longer(all_of(metrics), names_to = "metric") %>%
     # by context_4 / source: pooled shares, per-user median and n only
-    filter(!is.na(value), dim == "all" | metric %in% c("pooled_share_plays", "pooled_share_time", "pooled_share_songs",
-                                                        "user_share_plays_median", "user_share_time_median",
+    filter(!is.na(value), dim == "all" | metric %in% c("pooled_share_plays", "pooled_share_songs",
+                                                        "user_share_plays_median",
                                                         "user_share_songs_median", "n_users")) %>%
     transmute(name = str_glue("likedlisten_{variant}_{definition}_{slugify(dim)}_{slugify(level)}_{metric}"),
               value,
               description = str_glue("Listening to liked songs ({definition}), {vlab(variant)}, {dim} = {level}: {metric}",
                                      " (per-user stats: users with >= {min_plays} plays in the cell)"))
-  td <- time_diag %>%
-    transmute(name = str_glue("likedlisten_listening_time_bin_{slugify(bin)}_share_plays"), value = share_plays,
-              description = str_glue("Share of plays (all plays of the extract) with listening_time in {bin} (unit assumed seconds)"))
-  bind_rows(out, td) %>% mutate(name = as.character(name), description = as.character(description))
+  out %>% mutate(name = as.character(name), description = as.character(description))
 }
