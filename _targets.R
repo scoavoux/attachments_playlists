@@ -44,6 +44,22 @@ classifier_models <- list(
   `gpt-5.1 editorial` = list(type = "local_wide_csv", 
                              path = "data/editorial/editorial_annotated.csv", domain = "editorial")
 )
+# Appendix figure: alternative annotation strategies (R/annotation_strategies.R).
+# Scored on annotation_eval_set: "search" while tuning; switch to the
+# validation set for the final scoring (upload its gold codes and predictions
+# first with playlist_annotation/upload_predictions.py). id = file name under
+# predictions/<set>/ on S3.
+annotation_eval_set <- "search"
+annotation_strategies <- tibble::tribble(
+  ~id,                            ~label,                                              ~family,
+  "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",
+  "gpt51_production",             "GPT-5.1, one prompt per category (first pipeline)", "First pipeline",
+  "bert_xlmr_large",              "XLM-RoBERTa large, fine-tuned",                     "Robustness check",
+  "base_both_qwen3-embedding-8b", "Qwen3 embeddings + TF-IDF, logistic",               "Robustness check",
+  "base_emb_qwen3-embedding-8b",  "Qwen3 embeddings, logistic",                        "Robustness check",
+  "base_emb_bge-m3",              "BGE-M3 embeddings, logistic",                       "Robustness check",
+  "base_tfidf",                   "Character n-gram TF-IDF, logistic",                 "Robustness check"
+)
 # Detailed play context (R/analyse_like_dynamics.R). Column names in the RAW
 # stream files are UNKNOWN (best guesses; PI to confirm): for each role, the
 # first candidate present in a file is used, and make_streams_ctx_file() stops
@@ -249,6 +265,11 @@ list(
   tar_target(classifier_diagnostics_legacy_file, "data/diagnostics_gpt5.1.csv",
                                     format = "file", repository = "local"),
   tar_target(classifier_diagnostics_legacy, read_classifier_diagnostics_legacy(classifier_diagnostics_legacy_file)),
+  tar_target(annotation_strategy_files, fetch_annotation_strategy_files(annotation_strategies, annotation_eval_set),
+                                    format = "file", repository = "local", cue = tar_cue(mode = "always")),
+  tar_target(annotation_strategy_scores, score_annotation_strategies(annotation_strategy_files, annotation_strategies)),
+  tar_target(gg_annotation_strategies, plot_annotation_strategies(annotation_strategy_scores, annotation_eval_set),
+                                    repository = "local", format = "file"),
   tar_target(groundtruth_file,      "data/groundtruth_reconciliation.csv",
                                     format = "file", repository = "local"),
   tar_target(groundtruth_summary,   summarise_groundtruth(groundtruth_file)),
