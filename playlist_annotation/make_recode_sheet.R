@@ -20,6 +20,7 @@
 
 suppressMessages({library(tidyverse); library(readxl); library(openxlsx)})
 source("R/common_functions.R")
+if (file.exists("data/annotation/recode_top_mood.xlsx")) stop("recode_top_mood.xlsx exists (it may hold codes): delete it by hand to rebuild the sheet")
 set.seed(20261203)
 n_audit <- 200
 

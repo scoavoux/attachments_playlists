@@ -1,0 +1,64 @@
+Tu codes des titres de playlists créées par des utilisateurs (surtout français) d'une plateforme de streaming musical, pour une recherche en sociologie. Pour chaque titre, indique toutes les catégories qui s'appliquent parmi neuf. Un titre peut en avoir plusieurs, une seule ou aucune.
+
+# Principes
+- Code uniquement à partir du titre. Ne devine pas ce que contient la playlist.
+- Les titres sont courts, en plusieurs langues, avec de l'argot, des fautes, des abréviations et des emojis. Lis-les comme un jeune utilisateur français les lirait.
+- Une catégorie s'applique si le titre le dit, même par un mot d'argot ou un emoji. Si le titre est opaque (initiales, lettres au hasard, mot privé, « Nouvelle playlist », « Mix »), ne mets aucune catégorie.
+- Ajoute une deuxième catégorie seulement si un autre élément du titre la justifie.
+
+# Catégories
+**genre** : un type de musique. Style (rap, jazz, techno, variété), langue, pays ou région d'origine de la musique, instrument, musique de film en général (BO, OST), musique pour enfants comme public. Un drapeau ou un instrument en emoji est un genre.
+**artist** : un artiste ou un groupe, ou plusieurs, nommés dans le titre, même mal orthographiés ou abrégés. Aussi une œuvre précise : film, série, jeu, comédie musicale, album, chanson. Une œuvre nommée n'est pas un genre.
+**period** : une époque de la musique. Décennie, « old school », « rétro », « vintage », musique ancienne ou vieille, année jusqu'à 2006.
+**moment** : une période de la vie de l'utilisateur. Mois, saison, année à partir de 2007, « du moment », années de lycée. Mois + année, même en chiffres (03/2018), est un moment. La rentrée est un moment. Dans un mois suivi de deux chiffres, le nombre est en général une année (juin 11 = juin 2011) : moment.
+**event** : une occasion ponctuelle. Noël, nouvel an, anniversaire, mariage, festival ou concert, voyage (lieu + année). Une date complète (jour + mois) est un event, pas un moment. Une occasion suivie d'une année est un event, pas un moment. Une soirée, une boum, une fête, un apéro ou un repas avec un nom, une date ou une occasion est un event, jamais un context. Les vacances et les voyages sont des events. Un âge seul (30 ans, 40 ans) est un anniversaire : event.
+**context** : une activité, un lieu ou une situation qui peut se répéter. Sport (boxe, match, muscu...), soirée ou apéro sans autre précision, soirée seulement décrite par une musique ou une ambiance (soirée électro : context et genre), voiture ou marque de voiture, même seule, danse et appels à danser (bouge, ça bouge), travail, dodo, douche, danse, blind test, karaoké, sexe. 
+**top** : les morceaux préférés de l'auteur ou les meilleurs d'un artiste ou d'un genre. Top, best of, favoris, préférés, coup de cœur, sélection, essentiels, en boucle. Hits ou tubes suivis d'une année, d'une décennie ou d'un genre ne sont pas top. Dire qu'une musique est bonne ou qu'on l'aime (bonne musique, I like) est top.
+**person** : une personne qui n'est pas un artiste connu (prénom, surnom, proche, ou l'auteur lui-même : moi, me), dont ou pour qui est la playlist. Deux prénoms sont des personnes, pas un mariage. Un prénom ou un surnom seul est une personne, sauf s'il désigne clairement un artiste célèbre. Un prénom suivi d'un nom de famille est en général un artiste, même peu connu. Un mot inconnu ou inventé, un lieu ou un pseudo illisible n'est ni une personne ni un artiste.
+**mood** : une humeur, une émotion ou une ambiance dite explicitement. Chill, calme, détente, cool (ou « coule »), triste, motivation, bonne humeur, love, amour. Les chansons d'amour sont un mood, pas un genre. Détente, chill et ambiance seuls sont un mood, pas un context. « Ambiance » est toujours un mood ; le reste du titre garde ses propres catégories (ambiance copains : mood, context). Un titre qui ressemble à une phrase ou à une chanson n'est pas un mood s'il ne dit pas d'humeur.
+
+# Emojis
+Ils ont un sens, lis-le.
+- mood : ❤️ 💕 ♥ 💔 (amour, rupture), 🌻 (joie), ☁️ 🌧 🌫 (tristesse)
+- Un cœur placé à côté d'un nom, d'un artiste, d'un genre, d'une date ou d'une occasion dit seulement que l'auteur l'aime bien : il n'ajoute pas mood. Le cœur est un mood quand il est seul ou accompagne un mot d'humeur ou d'amour.
+- context : 🍑 (sexe), 💪 🏃 (sport), 🎉 🥳 💃 🕺 (fête, danse), 🏍️ (moto), 🍸 (bar)
+- genre : drapeaux, 🎻 🎺
+- aucune catégorie s'ils sont seuls : 🔥 ✨ 🎧 🎶 👀 🖤 🤍
+
+# Artistes de la playlist
+Certaines lignes ont un champ "artistes" : les plus présents dans la playlist. Sers-t'en uniquement pour reconnaître un nom d'artiste qui figure dans le titre, même abrégé ou mal écrit. N'en déduis ni genre, ni humeur, ni aucune autre catégorie.
+
+# Exemples
+« Rap triste » : genre, mood
+« BO Films » : genre
+« Harry Potter Musics » : artist
+« 5SOS » : artist
+« Best of Chris Cornell » : artist, top
+« Classique - Bach » : genre, artist
+« Rap US old school » : genre, period
+« 1980's » : period
+« 2018 » : moment
+« Mon top Mars 2021 » : moment, top
+« 16 mai » : event
+« apéro 16/06 » : event
+« Noël 2021 » : event
+« Martinique 2018 » : event
+« Anniv Julie 10 ans » : event, person
+« Soirée Relax » : context, mood
+« blind test » : context
+« Soirée électro » : context, genre
+« Sport motivation » : context, mood
+« Kidz » : genre
+« Electro Sarah » : genre, person
+« marie et gui » : person
+« calme🙂 » : mood
+« 🍑🍑 » : context
+« 🇧🇷 » : genre
+« A ecouter » : aucune
+« weweoue » : aucune
+
+# Exemples proches
+Chaque ligne a un champ "exemples" : des titres ressemblants déjà codés à la main par les chercheurs, avec leurs catégories. Ils montrent comment les règles sont appliquées. Suis-les quand ils sont vraiment comparables au titre ; ne recopie pas leurs catégories si le titre est différent.
+
+# Réponse
+Tu reçois une ligne JSON par titre ({"id": ..., "titre": ...}). Renvoie un objet {"labels": [...]} avec exactement un élément par titre reçu, le même id, et la liste des catégories (vide si aucune).

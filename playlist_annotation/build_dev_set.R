@@ -15,11 +15,11 @@
 ## Workbook conventions (Samuel, 2026-12-03): one coder at a time, binary coding
 ## of each category, blank = 0; buffer and album dropped; inclassable dropped
 ## (all-zero = unclassifiable); rows with code = FALSE were not coded.
-## Round-1 codes for top and mood are dropped (drift, most recent definition
-## wins); owner_group gives the sample group of round-1 playlists.
+## Round-1 top and mood: Samuel's recode (2026-12-04); owner_group gives the sample group of round-1 playlists.
 
 suppressMessages({library(tidyverse); library(readxl)})
 source("R/common_functions.R")
+source("playlist_annotation/decisions.R")
 
 categories <- c("genre", "artist", "period", "context", "moment", "top", "event", "person", "mood")
 fr_to_en <- c(contexte = "context", evenement = "event", personne = "person", artiste = "artist")
@@ -30,6 +30,8 @@ wb <- read_excel("data/Playlists annotation.xlsx", sheet = "Annotation", col_typ
   rename(any_of(setNames(names(fr_to_en), fr_to_en))) |>
   filter(code == "TRUE", !is.na(title)) |>
   mutate(across(all_of(categories), ~ as.integer(!is.na(.x))),
+         # albums (dropped category), incl. films and series, are artists; not titles about albums in general
+         artist = if_else(!is.na(album) & !str_detect(str_to_lower(title), "\\balbums?\\b|^bo$|listen later"), 1L, artist),
          source = "round1",
          wave = paste0("round1_w", as.integer(as.numeric(vague))),
          coder = coder) |>
@@ -47,17 +49,21 @@ gt <- gt |>
   select(title, source, wave, coder, playlist_id, all_of(categories))
 
 dev <- bind_rows(wb, gt) |>
-  mutate(title_norm = norm_title(title),
-         n_coded = rowSums(!is.na(pick(all_of(categories)))),
-         # unclassifiable as judged at coding time (computed before dropping drifted codes)
-         none = if_else(n_coded == 9, as.integer(rowSums(pick(all_of(categories)), na.rm = TRUE) == 0), NA_integer_))
+  mutate(title_norm = norm_title(title)) |>
+  merge_recode() |>          # Samuel's recode of round 1 on top and mood
+  apply_decisions() |>       # rules and corrections (decisions.R)
+  set_contested()            # codes that contradict the rules: not scored
 
-# Drift: the most recent definition wins (Samuel, 2026-12-03). Where the
-# definition moved a lot between round 1 and the gold, round-1 codes are set to
-# NA (not coded) rather than kept: top (top + date, lone hearts) and mood
-# (emoji-only titles). See notes/annotation_plan.md §4c.
-drop_round1 <- c("top", "mood")
-dev <- dev |> mutate(across(all_of(drop_round1), ~ if_else(source == "round1", NA_integer_, .x)))
+# The 54 gold moods of the check set were left as they were in the review sheet, so they did not go through the "explicit
+# mood" rule as the search set's did (38 of 84 removed there): gold moods of the check set are not scored.
+if (file.exists("data/annotation/split.csv")) {
+  check <- read_csv("data/annotation/split.csv", col_types = "cc") |> filter(set == "check") |> pull(title_norm)
+  dev$mood[dev$source == "gold" & dev$title_norm %in% check] <- NA_integer_
+}
+dev <- dev |>
+  mutate(n_coded = rowSums(!is.na(pick(all_of(categories)))),
+         # unclassifiable: coded on all 9 categories and 0 everywhere
+         none = if_else(n_coded == 9, as.integer(rowSums(pick(all_of(categories)), na.rm = TRUE) == 0), NA_integer_))
 
 # Owner's sample group for round-1 playlists (the gold has titles only). Round 1
 # was drawn from all personal playlists, not only respondents' ones.
