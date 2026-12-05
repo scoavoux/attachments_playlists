@@ -36,7 +36,8 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                               groundtruth_summary, editorial_shares, editorial_accounts, editorial_misc,
                               genre_div, playlists_socdem,
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
-                              sorting_numbers = NULL, playlist_types_numbers = NULL){
+                              sorting_numbers = NULL, playlist_types_numbers = NULL,
+                              liked_listening_numbers = NULL){
   out <- list()
   add <- function(df, source) out[[length(out) + 1]] <<-
     mutate(df, name = as.character(name), value = as.numeric(value), description = as.character(description),
@@ -197,6 +198,9 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
   # Dynamics of the like, sources of replays (R/analyse_like_dynamics.R)
   if(!is.null(like_dynamics_numbers))
     add(like_dynamics_numbers, "like_dynamics_numbers (like_hazard, never_liked_survival, first_play_like_rates, replays_by_source, context_mapping)")
+  # Share of listening going to liked songs (R/analyse_like_dynamics.R, D)
+  if(!is.null(liked_listening_numbers))
+    add(liked_listening_numbers, "liked_listening_numbers (liked_listening_share, liked_listening$time_diag)")
   # Archiving regimes, EXPLORATORY (R/analyse_regimes.R)
   if(!is.null(regimes_numbers))
     add(regimes_numbers, "regimes_numbers (user_regimes, regimes_summary; EXPLORATORY)")
