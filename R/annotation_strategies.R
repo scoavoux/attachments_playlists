@@ -44,8 +44,11 @@ read_annotation_predictions <- function(file){
 
 # One row per strategy and category (plus "Mean" and "Lowest"): F1, 95% interval, titles.
 score_annotation_strategies <- function(files, strategies, n_boot = 1000, seed = 1){
-  gold <- read_annotation_gold(files[["gold"]])
-  preds <- purrr::map(strategies$id, ~ read_annotation_predictions(files[[.x]])) |> setNames(strategies$id)
+  # a format = "file" target drops names: find the files by their name
+  pick <- function(name){ f <- files[basename(files) == name]
+                          if(length(f) != 1) stop("Missing file: ", name); f }
+  gold <- read_annotation_gold(pick(basename(files[str_detect(basename(files), "^eval_.*\\.csv$")][1])))
+  preds <- purrr::map(strategies$id, ~ read_annotation_predictions(pick(paste0(.x, ".json")))) |> setNames(strategies$id)
   ids <- Reduce(intersect, c(list(unique(gold$id)), purrr::map(preds, ~ unique(.x$id))))
   if(length(ids) == 0) stop("No title is shared by the gold file and all the strategies.")
   set.seed(seed)
