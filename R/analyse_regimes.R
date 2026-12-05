@@ -381,6 +381,9 @@ cluster_regimes <- function(user_regimes, ks = 3:5, seed = 20261118){
   X <- scale(as.matrix(d[, regime_cluster_features]))
   X[is.na(X)] <- 0
   use_mclust <- requireNamespace("mclust", quietly = TRUE)
+  # Mclust() evaluates an unqualified mclustBIC() call in its caller's frame (fails when
+  # mclust is not attached): bind it locally
+  if(use_mclust) mclustBIC <- mclust::mclustBIC
   method <- ifelse(use_mclust, "mclust (Gaussian mixture, BIC-best model per k)", "k-means (nstart = 50)")
   assign <- d %>% select(hashed_id, regime)
   centers <- list(); xt <- list(); ari <- c()

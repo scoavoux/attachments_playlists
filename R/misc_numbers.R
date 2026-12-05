@@ -31,8 +31,8 @@ subset_slug <- c("all songs" = "all", "3 contexts (as in figures)" = "3ctx",
                  "first play: algorithmic" = "algo")
 
 make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, streams_overview,
-                              context_around_like, poisson_negbin_files, classifier_diagnostics,
-                              classifier_diagnostics_legacy,
+                              context_around_like, poisson_negbin_files, annotation_strategy_scores,
+                              annotation_eval_set,
                               groundtruth_summary, editorial_shares, editorial_accounts, editorial_misc,
                               genre_div, playlists_socdem,
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
@@ -131,24 +131,23 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                              "Poisson vs NB: significant under Poisson, not under NB")),
       "tbl_poisson_negbin")
 
-  # Classifier: pipeline diagnostics, by model x gold set x category
-  cdg <- classifier_diagnostics %>% 
-    mutate(slug = str_glue("{slugify(model)}__{slugify(gold_set)}"))
-  add(cdg %>% pivot_longer(c(n_titles, n_gold_positive, precision, recall, f1, accuracy, coverage), names_to = "metric") %>% 
-        transmute(name = str_glue("classifier_{slug}_{category}_{metric}"), value,
-                  description = str_glue("Classifier {model} vs gold standard {gold_set}, {category}: {metric}")),
-      "classifier_diagnostics (output/classifier_diagnostics.csv)")
-  add(cdg %>% group_by(slug, model, gold_set) %>% 
-        summarize(f1_min = min(f1), f1_max = max(f1), f1_mean = mean(f1), .groups = "drop") %>% 
-        pivot_longer(starts_with("f1_"), names_to = "metric") %>% 
-        transmute(name = str_glue("classifier_{slug}_{metric}"), value,
-                  description = str_glue("Classifier {model} vs {gold_set}: {metric} over categories")),
-      "classifier_diagnostics")
-  # Legacy frozen test-run table (the F1 table in deck B comes from it)
-  add(classifier_diagnostics_legacy %>% pivot_longer(-category, names_to = "metric") %>% 
-        transmute(name = str_glue("classifier_legacy_{category}_{metric}"), value,
-                  description = str_glue("LEGACY frozen test run (data/diagnostics_gpt5.1.csv), {category}: {metric}")),
-      "classifier_diagnostics_legacy (data/diagnostics_gpt5.1.csv)")
+  # Classifier quality: the annotation strategies (R/annotation_strategies.R) on
+  # the hand-coded titles of annotation_eval_set, rules applied. The main strategy
+  # (family "Main strategy" in _targets.R) is also under the name "main", so the
+  # quoted numbers follow it when it changes.
+  asc <- annotation_strategy_scores %>%
+    mutate(cat = if_else(str_detect(category, "^Lowest"), "lowest", slugify(category)))
+  asc <- bind_rows(asc %>% mutate(slug = slugify(id)),
+                   asc %>% filter(family == "Main strategy") %>% mutate(slug = "main"))
+  add(asc %>% pivot_longer(c(f1, lo, hi, n_coded), names_to = "metric") %>%
+        transmute(name = str_glue("annotation_{slug}_{cat}_{metric}"), value,
+                  description = str_glue("Annotation strategy {label} ({id}), {annotation_eval_set} set, ",
+                                         "{category}: {c(f1 = 'F1', lo = 'F1 95% interval, low', hi = 'F1 95% interval, high', n_coded = 'titles coded')[metric]}")),
+      "annotation_strategy_scores (output/annotation_strategies.csv)")
+  add(asc %>% filter(cat == "mean") %>%
+        transmute(name = str_glue("annotation_{slug}_n_titles"), value = n_titles,
+                  description = str_glue("Annotation strategy {id}: titles scored ({annotation_eval_set} set, predicted by every strategy)")),
+      "annotation_strategy_scores")
   add(groundtruth_summary, "groundtruth_summary (data/groundtruth_reconciliation.csv)")
 
   # Editorial playlists

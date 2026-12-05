@@ -1,0 +1,6 @@
+numpy
+scipy
+# BERT only (GPU service; torch with CUDA is usually preinstalled):
+transformers
+sentencepiece
+protobuf

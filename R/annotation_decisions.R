@@ -1,5 +1,7 @@
 ## Decisions on the hand codes (Samuel, 2026-12-03; notes/annotation_plan.md §4g), as rules applied to every title.
-## Single-title fixes (plain errors) are in data/annotation/corrections.csv: title_norm, category, value, reason.
+## Single-title fixes (plain errors) come as a table `corrections` (title_norm, category, value, reason): the hand-written
+## ones (input corrections_manual.csv) followed by the tracklist ones (tracklist_corrections() in R/annotation_gold.R).
+## Used by build_annotation_dev_set() (R/annotation_gold.R).
 ## Expects title_norm and the 9 categories (0/1/NA); NA (not coded) is never changed.
 
 month_rx <- paste0("(janv?(ier)?|january|f[ée]v(r(ier)?)?|february|mars|march|avr(il)?|april|mai|may|juin|june|juil(let)?|july|",
@@ -10,7 +12,7 @@ exact_date_rx <- paste0("(?<![0-9/._-])(", d_rx, "[/._-]", m_rx, "[/._-](20)?[0-
                         "|20[0-9]{2}", mm, dd, "|", dd, mm, "20[0-9]{2}|(?<!top )(?<! a )", d_rx, "(er)?[ -]+", month_rx, "\\b)(?![0-9])")
 period_word_rx <- "du moment|\\b[ée]t[ée]\\b|summer|hiver|winter|printemps|spring|automne|semaine|mois"
 
-apply_decisions <- function(d, corrections = "data/annotation/corrections.csv"){
+apply_decisions <- function(d, corrections){
   set1 <- function(x, cond, v) if_else(!is.na(x) & cond, as.integer(v), x)
   t <- d$title_norm
   # 1. exact dates are events (one-off), not moments (a whole period)
@@ -147,10 +149,8 @@ apply_decisions <- function(d, corrections = "data/annotation/corrections.csv"){
   d$top <- set1(d$top, str_detect(t, "^\\P{L}*(my|ma|mes|mon) (music|musique|musiques|sons|songs|sound)\\P{L}*$"), 1)
   d$top <- set1(d$top, str_detect(t, "r[ée]-? ?[ée]cout|\\b[aà] [ée]couter|to listen|listen later"), 0)
   # 12. plain errors, one by one
-  if(file.exists(corrections)){
-    k <- read_csv(corrections, col_types = "ccic")
-    for(i in seq_len(nrow(k))) d[[k$category[i]]] <- set1(d[[k$category[i]]], t == k$title_norm[i], k$value[i])
-  }
+  k <- corrections
+  for(i in seq_len(nrow(k))) d[[k$category[i]]] <- set1(d[[k$category[i]]], t == k$title_norm[i], k$value[i])
   # 15. a sport is a context (after the corrections: the most recent decision wins)
   sport <- str_detect(t, "^[^\\p{L}]*(sports?|boxe|boxing|foot(ball)?|basket(ball)?|hand(ball)?|tennis|rugby|yoga|pilates|fitness|muscu(lation)?|gym|running|run|footing|jogging|tabata|crossfit|cardio|v[\u00e9e]lo|natation|escalade|match)[^\\p{L}]*$") |
     (!str_detect(t, "[\\p{L}\\p{N}]") & str_detect(t, "[\U0001F94A\U0001F3C3\U0001F6B4\u26BD\U0001F3C0]"))
@@ -161,8 +161,8 @@ apply_decisions <- function(d, corrections = "data/annotation/corrections.csv"){
 ## Samuel's recode of round 1 on top and mood (recode_codes.csv; blank = "?" or not coded). Titles he did not recode keep their old
 ## top code and their old mood zeros: in the random audit of 200, no title went from 0 to 1 and 5 of 8 old moods went to 0, so old
 ## mood positives are dropped (NA). Titles also in the gold take the gold's code.
-merge_recode <- function(d, f = "data/annotation/recode_codes.csv"){
-  k <- read_csv(f, col_types = "cii") |> distinct(title_norm, .keep_all = TRUE) |> rename(r_top = top, r_mood = mood) |> mutate(recoded = TRUE)
+merge_recode <- function(d, recode){
+  k <- recode |> distinct(title_norm, .keep_all = TRUE) |> rename(r_top = top, r_mood = mood) |> mutate(recoded = TRUE)
   in_gold <- d$title_norm[d$wave == "gold_all9"]
   d |> left_join(k, by = "title_norm") |>
     mutate(r1 = source == "round1", recoded = coalesce(recoded, FALSE), drop = r1 & title_norm %in% in_gold,
@@ -171,15 +171,20 @@ merge_recode <- function(d, f = "data/annotation/recode_codes.csv"){
     select(-r_top, -r_mood, -recoded, -r1, -drop)
 }
 
-## Codes that contradict the explicit-word rules ("chill out" = 0 but "chill" = 1): left out of the scoring (NA) and written to
-## data/annotation/contested_codes.csv for Samuel. Artists and people whose name holds such a word are not concerned.
-set_contested <- function(d, out = "data/annotation/contested_codes.csv"){
+## Codes that contradict the explicit-word rules ("chill out" = 0 but "chill" = 1): left out of the scoring (NA); the list
+## (contested_codes()) is for Samuel. Artists and people whose name holds such a word are not concerned.
+contested_masks <- function(d){
   t <- d$title_norm; named <- d$artist %in% 1 | d$person %in% 1
-  m <- d$mood %in% 0 & !named & str_detect(t, "chill|\\bcool\\b|\\bcoule\\b|calme|d[\u00e9e]tente|relax|tranquil|\\bmotiv|\\bsad\\b|triste|d[\u00e9e]prim|bonne humeur|\\blove\\b|amour|ambiance|lounge")
-  p <- d$top %in% 0 & str_detect(t, "\\bfavo(ris?|rites?)?\\b|meilleure?s?|\\btop\\b(?! gun)|\\bpr[\u00e9e]fs?\\b")
-  x <- bind_rows(d[m, c("title", "title_norm")] |> mutate(category = "mood"), d[p, c("title", "title_norm")] |> mutate(category = "top")) |>
+  list(mood = d$mood %in% 0 & !named & str_detect(t, "chill|\\bcool\\b|\\bcoule\\b|calme|d[\u00e9e]tente|relax|tranquil|\\bmotiv|\\bsad\\b|triste|d[\u00e9e]prim|bonne humeur|\\blove\\b|amour|ambiance|lounge"),
+       top  = d$top %in% 0 & str_detect(t, "\\bfavo(ris?|rites?)?\\b|meilleure?s?|\\btop\\b(?! gun)|\\bpr[\u00e9e]fs?\\b"))
+}
+contested_codes <- function(d){
+  m <- contested_masks(d)
+  bind_rows(d[m$mood, c("title", "title_norm")] |> mutate(category = "mood"), d[m$top, c("title", "title_norm")] |> mutate(category = "top")) |>
     distinct() |> mutate(code_now = 0L, your_code = NA)
-  write_csv(x, out)
-  d$mood[m] <- NA_integer_; d$top[p] <- NA_integer_
+}
+set_contested <- function(d){
+  m <- contested_masks(d)
+  d$mood[m$mood] <- NA_integer_; d$top[m$top] <- NA_integer_
   d
 }

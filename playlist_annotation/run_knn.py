@@ -1,12 +1,11 @@
-"""Like run_experiment.py (same arguments), but each title comes with its KNN_K most similar hand-coded SEARCH titles and their codes.
-Never the title itself (nor the same normalised title). Set KNN_K (default 5). Use with a prompt that explains the field "exemples"."""
+"""Like run_experiment.py (same arguments), but each title comes with its --knn K (default 5) most similar hand-coded SEARCH titles
+and their codes. Never the title itself (nor the same normalised title). Use with a prompt that explains the field "exemples"."""
 import csv, json, os, re, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_experiment as X
 from collections import Counter
 
-KN = int(os.environ.get("KNN_K", 5))
 pool = [r for r in csv.DictReader(open(X.D + "eval_search.csv")) if all(r[k] != "" for k in X.K)]
 norm = lambda s: " ".join(re.sub(r"\s+", " ", s.lower()).split())
 def grams(t):
@@ -36,7 +35,7 @@ def neighbours(r):
     out, seen = [], set()
     for i in np.argsort(-s):
         p = pool[i]
-        if s[i] < .15 or len(out) == KN: break
+        if s[i] < .15 or len(out) == X.ARGS.knn: break
         if p["title_norm"] == r["title_norm"] or p["id"] == r["id"] or norm(p["title"]) in seen: continue
         seen.add(norm(p["title"])); out.append({"titre": p["title"], "categories": [k for k in X.K if p[k] == "1"]})
     return out
@@ -65,4 +64,5 @@ class KNN(X.Runner):
         return res
 
 X.Runner = KNN
+if "--knn" not in sys.argv: sys.argv += ["--knn", "5"]      # logged in results.csv
 X.main()

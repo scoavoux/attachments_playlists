@@ -8,6 +8,7 @@ exec 1>log.out 2>&1
 # Install needed packages
 cd ~/work/attachments_playlists
 R -f init.R
+pip install -q -r playlist_annotation/requirements.txt
 
 mkdir data
 mkdir data/temp

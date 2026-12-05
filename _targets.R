@@ -44,21 +44,49 @@ classifier_models <- list(
   `gpt-5.1 editorial` = list(type = "local_wide_csv", 
                              path = "data/editorial/editorial_annotated.csv", domain = "editorial")
 )
-# Appendix figure: alternative annotation strategies (R/annotation_strategies.R).
-# Scored on annotation_eval_set: "search" while tuning; switch to the
-# validation set for the final scoring (upload its gold codes and predictions
-# first with playlist_annotation/upload_predictions.py). id = file name under
-# predictions/<set>/ on S3.
+# Hand-coded playlist titles (R/annotation_gold.R): hand-made inputs, kept on S3
+# outside the targets store. The coding rules are R/annotation_decisions.R.
+annotation_input_keys <- c(
+  round1        = "records_w3/playlists_annotations_gold/Playlists annotation.xlsx",
+  gold          = "records_w3/playlists_annotations_gold/groundtruth_reconciliation.csv",
+  recode        = "records_w3/playlists_annotations_gold/inputs/recode_codes.csv",
+  corrections   = "records_w3/playlists_annotations_gold/inputs/corrections_manual.csv",
+  owner_group   = "records_w3/playlists_annotations_gold/inputs/round1_owner_group.csv",
+  split         = "records_w3/playlists_annotations_gold/inputs/split.csv",
+  round1_tracks = "records_w3/playlists_annotations_gold/inputs/round1_tracks.jsonl"
+)
+# Annotation strategies (R/annotation_strategies.R), scored on annotation_eval_set:
+# "search" while tuning; the validation set for the final scoring.
+# Predictions are FETCHED from S3 (records_w3/playlists_annotations_gold/predictions/)
+# unless annotation_compute is TRUE for their kind: then they are computed
+# (llm: paid API calls, minus those in the answer cache; baseline: a few
+# minutes, embeddings paid; bert: GPU), uploaded, then fetched. "fixed"
+# predictions are only fetched. id = file name, and the name the script writes.
+annotation_compute  <- c(llm = FALSE, baseline = FALSE, bert = FALSE)
 annotation_eval_set <- "search"
 annotation_strategies <- tibble::tribble(
-  ~id,                            ~label,                                              ~family,
-  "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",
-  "gpt51_production",             "GPT-5.1, one prompt per category (first pipeline)", "First pipeline",
-  "bert_xlm-roberta-large",       "XLM-RoBERTa large, fine-tuned",                     "Robustness check",
-  "base_both_qwen3-embedding-8b", "Qwen3 embeddings + TF-IDF, logistic",               "Robustness check",
-  "base_emb_qwen3-embedding-8b",  "Qwen3 embeddings, logistic",                        "Robustness check",
-  "base_emb_bge-m3",              "BGE-M3 embeddings, logistic",                       "Robustness check",
-  "base_tfidf",                   "Character n-gram TF-IDF, logistic",                 "Robustness check"
+  ~id,                            ~label,                                              ~family,            ~kind,      ~args,
+  "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",    "llm",      "run_knn.py --model mistralai/mistral-large-4-0 --prompt playlist_annotation/prompts/joint/v9.txt --batch 50 --effort low --artists --knn 10",
+  "gpt51_production",             "GPT-5.1, one prompt per category (first pipeline)", "First pipeline",   "fixed",    "",
+  "bert_xlm-roberta-large",       "XLM-RoBERTa large, fine-tuned",                     "Robustness check", "bert",     "--models FacebookAI/xlm-roberta-large",
+  "base_both_qwen3-embedding-8b", "Qwen3 embeddings + TF-IDF, logistic",               "Robustness check", "baseline", "both qwen/qwen3-embedding-8b",
+  "base_emb_qwen3-embedding-8b",  "Qwen3 embeddings, logistic",                        "Robustness check", "baseline", "emb qwen/qwen3-embedding-8b",
+  "base_emb_bge-m3",              "BGE-M3 embeddings, logistic",                       "Robustness check", "baseline", "emb baai/bge-m3",
+  "base_tfidf",                   "Character n-gram TF-IDF, logistic",                 "Robustness check", "baseline", "tfidf"
+) |>
+  dplyr::mutate(target = gsub("[^A-Za-z0-9]+", "_", id),
+                compute = unname(annotation_compute[kind] %in% TRUE),
+                deps = rlang::syms(paste0("annotation_py_", kind)))
+annotation_prediction_mapped <- tar_map(
+  values = dplyr::select(annotation_strategies, id, kind, args, compute, deps, target),
+  names = target, unlist = FALSE,
+  tar_target(annotation_pred, annotation_prediction(id, kind, args, annotation_eval_set, compute, annotation_eval_files, deps),
+             format = "file", repository = "local")
+)
+annotation_prediction_targets <- list(
+  annotation_prediction_mapped,
+  tar_combine(annotation_strategy_files, annotation_prediction_mapped[["annotation_pred"]],
+              command = c(!!!.x), format = "file", repository = "local")
 )
 # Detailed play context (R/analyse_like_dynamics.R). Column names in the RAW
 # stream files are UNKNOWN (best guesses; PI to confirm): for each role, the
@@ -268,12 +296,35 @@ list(
   tar_target(classifier_diagnostics_legacy_file, "data/diagnostics_gpt5.1.csv",
                                     format = "file", repository = "local"),
   tar_target(classifier_diagnostics_legacy, read_classifier_diagnostics_legacy(classifier_diagnostics_legacy_file)),
-  tar_target(annotation_strategy_files, fetch_annotation_strategy_files(annotation_strategies, annotation_eval_set),
-                                    format = "file", repository = "local", cue = tar_cue(mode = "always")),
-  tar_target(annotation_strategy_scores, score_annotation_strategies(annotation_strategy_files, annotation_strategies)),
+
+  # Hand-coded titles (R/annotation_gold.R) and annotation strategies (R/annotation_strategies.R) ------
+  tar_target(annotation_input_files, fetch_annotation_inputs(annotation_input_keys),
+                                    format = "file", repository = "local"),
+  # one row per coding, rules applied; attributes: contested codes, number of tracklist corrections
+  tar_target(annotation_dev_set,    build_annotation_dev_set(setNames(annotation_input_files, names(annotation_input_keys))),
+                                    format = "rds"),
+  tar_target(annotation_contested_file, write_annotation_contested(annotation_dev_set, "data/annotation/contested_codes.csv"),
+                                    format = "file", repository = "local"),
+  # data/annotation/eval_<set>.csv, one per set of the split (never open eval_check.csv)
+  tar_target(annotation_eval_files, write_annotation_eval_sets(annotation_dev_set,
+                                      annotation_input_files[names(annotation_input_keys) == "split"],
+                                      annotation_input_files[names(annotation_input_keys) == "round1_tracks"]),
+                                    format = "file", repository = "local"),
+  # scripts (and prompts) each kind of strategy runs: a change reruns that kind only (when it is computed)
+  tar_target(annotation_py_llm,     c("playlist_annotation/run_experiment.py", "playlist_annotation/run_knn.py",
+                                      unique(na.omit(stringr::str_extract(annotation_strategies$args, "(?<=--prompt )\\S+")))),
+                                    format = "file", repository = "local"),
+  tar_target(annotation_py_baseline, c("playlist_annotation/run_experiment.py", "playlist_annotation/baselines.py"),
+                                    format = "file", repository = "local"),
+  tar_target(annotation_py_bert,    "playlist_annotation/bert_baseline.py", format = "file", repository = "local"),
+  tar_target(annotation_py_fixed,   "none"),
+  annotation_prediction_targets,
+  tar_target(annotation_strategy_scores, score_annotation_strategies(
+                                      annotation_eval_files[basename(annotation_eval_files) == paste0("eval_", annotation_eval_set, ".csv")],
+                                      annotation_strategy_files, annotation_strategies)),
   tar_target(gg_annotation_strategies, plot_annotation_strategies(annotation_strategy_scores, annotation_eval_set),
                                     repository = "local", format = "file"),
-  tar_target(groundtruth_file,      "data/groundtruth_reconciliation.csv",
+  tar_target(groundtruth_file,      { gold_files; "data/groundtruth_reconciliation.csv" },   # downloaded by gold_files
                                     format = "file", repository = "local"),
   tar_target(groundtruth_summary,   summarise_groundtruth(groundtruth_file)),
 
@@ -445,8 +496,8 @@ list(
                                       streams_overview = streams_overview,
                                       context_around_like = context_around_like,
                                       poisson_negbin_files = tbl_poisson_negbin,
-                                      classifier_diagnostics = classifier_diagnostics,
-                                      classifier_diagnostics_legacy = classifier_diagnostics_legacy,
+                                      annotation_strategy_scores = annotation_strategy_scores,
+                                      annotation_eval_set = annotation_eval_set,
                                       groundtruth_summary = groundtruth_summary,
                                       editorial_shares = editorial_shares,
                                       editorial_accounts = editorial_accounts,

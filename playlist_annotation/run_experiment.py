@@ -1,10 +1,14 @@
 """Run one annotation strategy on the hand-coded titles and score it.
 
   python3 playlist_annotation/run_experiment.py NAME --model M --prompt FILE [--batch 25] [--effort none|low|medium|high]
-          [--artists] [--n 300] [--rep 1] [--compare OTHER_NAME] [--check]
+          [--artists] [--n 300] [--rep 1] [--compare OTHER_NAME] [--set search|check|SET] [--offline] [--force]
 
-Default: the SEARCH set; writes runs/NAME/errors.csv (to read) and adds a line to runs/results.csv.
---check: the held-back set; prints and logs SCORES ONLY (runs/check_log.csv). Never read its titles, errors or answers.
+Default: the SEARCH set; writes runs/NAME/pred_search.json, runs/NAME/errors.csv (to read) and adds a line to runs/results.csv.
+--set check (or --check): the held-back set; prints and logs SCORES ONLY (runs/check_log.csv). Never read its titles, errors or answers.
+--set SET: any other eval_SET.csv (the validation set); no errors file, as for check.
+--offline: answers from the cache only, no API key and no network (to reproduce a run); titles not in the cache stay unanswered.
+--force: overwrite runs/NAME/pred_SET.json (refused otherwise, so a run is never lost by reusing its name).
+In pred_SET.json, titles the model did not answer (after two retries) are null, not missing.
 --compare: paired bootstrap of the difference in mean F1 with another run on the same set.
 --n: a fixed random subset of the search titles, for cheap first looks.
 Answers are cached (runs/cache.sqlite): the same call is never paid twice. The run refuses to start, and stops, when the total
@@ -27,9 +31,11 @@ def api_key():
         if m: return m.group(1)
     sys.exit("OPENROUTER_API_KEY is not in ~/.Renviron")
 
-KEY = api_key(); lock = threading.Lock()
+KEY, OFFLINE, ARGS = None, False, None; lock = threading.Lock()
 
 def http(path, body=None, timeout=300):
+    global KEY
+    if KEY is None: KEY = api_key()
     req = urllib.request.Request(URL + path, data=json.dumps(body).encode() if body else None,
                                  headers={"Authorization": "Bearer " + KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -45,9 +51,7 @@ class Runner:
         self.a, self.system, self.cost, self.paid, self.out_tokens, self.problems, self.error = a, system, 0.0, 0.0, 0, 0, ""
         self.db = sqlite3.connect(RUNS + "cache.sqlite", check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS c (k TEXT PRIMARY KEY, text TEXT, cost REAL, out INTEGER)")
-        # OpenRouter's usage figure lags: take the larger of its total and our own
-        self.start = max(spent(), self.db.execute("SELECT coalesce(sum(cost), 0) FROM c").fetchone()[0])
-        if self.start >= a.budget: sys.exit(f"Budget reached: ${self.start:.2f} spent of ${a.budget}")
+        self.start = None          # total spent on the key: asked at the first call not in the cache
 
     def call(self, user):
         a = self.a
@@ -61,6 +65,11 @@ class Runner:
         if hit:
             with lock: self.cost += hit[1]; self.out_tokens += hit[2]
             return hit[0]
+        if OFFLINE: return None               # not in the cache: unanswered
+        with lock:
+            if self.start is None:
+                # OpenRouter's usage figure lags: take the larger of its total and our own
+                self.start = max(spent(), self.db.execute("SELECT coalesce(sum(cost), 0) FROM c").fetchone()[0])
         for attempt in range(6):
             if self.start + self.paid >= a.budget: raise Budget(f"budget of ${a.budget} reached")
             try:
@@ -121,8 +130,12 @@ def main():
     p.add_argument("--batch", type=int, default=25); p.add_argument("--effort", default=""); p.add_argument("--temperature", type=float)
     p.add_argument("--artists", action="store_true"); p.add_argument("--n", type=int); p.add_argument("--rep", type=int, default=1)
     p.add_argument("--compare"); p.add_argument("--check", action="store_true"); p.add_argument("--budget", type=float, default=60)
-    p.add_argument("--workers", type=int, default=12); a = p.parse_args(); a.budget = min(a.budget, 65)
-    os.makedirs(RUNS + a.name, exist_ok=True); which = "check" if a.check else "search"
+    p.add_argument("--workers", type=int, default=12); p.add_argument("--set", default="search"); p.add_argument("--knn", type=int, default=0)
+    p.add_argument("--offline", action="store_true"); p.add_argument("--force", action="store_true")
+    global OFFLINE, ARGS; a = ARGS = p.parse_args(); a.budget = min(a.budget, 65); OFFLINE = a.offline
+    which = "check" if a.check else a.set; a.check = which != "search"      # every set but search: scores only
+    if os.path.exists(f"{RUNS}{a.name}/pred_{which}.json") and not a.force: sys.exit(f"{RUNS}{a.name}/pred_{which}.json exists: use another name, or --force")
+    os.makedirs(RUNS + a.name, exist_ok=True)
     system = open(a.prompt).read(); rows = list(csv.DictReader(open(f"{D}eval_{which}.csv")))
     if a.n and not a.check: rows = random.Random(7).sample(rows, a.n)
     order = random.Random(3).sample(rows, len(rows)); R = Runner(a, system); t0 = time.time(); pred, stop = {}, ""
@@ -135,12 +148,14 @@ def main():
                 for g in fs: g.cancel()
             except cf.CancelledError: pass
     if stop: print("STOPPED:", stop)
+    if a.offline and len(pred) < len(rows): print(f"offline: {len(rows) - len(pred)} titles not in the cache")
     if len(pred) < .98 * len(rows): sys.exit(f"Only {len(pred)} of {len(rows)} titles labelled; not scored. Last error: {R.error}")
     ex_titles = {" ".join(x.lower().split()) for x in re.findall(r"«\s*(.+?)\s*»", system)}
-    rows = [r for r in rows if r["id"] in pred and r["title_norm"] not in ex_titles]
+    rows = [r for r in rows if r["title_norm"] not in ex_titles]
+    with open(f"{RUNS}{a.name}/pred_{which}.json", "w") as f: json.dump({r["id"]: sorted(pred[r["id"]]) if r["id"] in pred else None for r in rows}, f)
+    rows = [r for r in rows if r["id"] in pred]
     Y, P = matrices(rows, pred); F, tp, fp, fn = f1s(Y, P); m = float(np.nanmean(F)); lo, hi = boot(Y, P)
-    with open(f"{RUNS}{a.name}/pred_{which}.json", "w") as f: json.dump({r["id"]: sorted(pred[r["id"]]) for r in rows}, f)
-    print(f"{a.name} [{which}, {len(rows)} titles] mean F1 {m:.3f} ({lo:.3f}-{hi:.3f})  cost ${R.cost:.2f} (paid now ${R.paid:.2f}; key total ${R.start + R.paid:.2f})  "
+    print(f"{a.name} [{which}, {len(rows)} titles] mean F1 {m:.3f} ({lo:.3f}-{hi:.3f})  cost ${R.cost:.2f} (paid now ${R.paid:.2f}; key total ${(R.start or 0) + R.paid:.2f})  "
           f"{time.time() - t0:.0f}s  asked again: {R.problems}")
     print(f"{'':8} {'F1':>5} {'prec':>5} {'rec':>5} {'pred/true':>9} {'n':>4}")
     for j, k in enumerate(K):
@@ -148,17 +163,19 @@ def main():
         print(f"{k:8} {F[j]:5.3f} {pr:5.2f} {rc:5.2f} {(tp[j] + fp[j]) / max(tp[j] + fn[j], 1):9.2f} {tp[j] + fn[j]:4d}")
     cmp = ""
     if a.compare:
-        q = {int(k): set(v) for k, v in json.load(open(f"{RUNS}{a.compare}/pred_{which}.json")).items()}
+        q = {int(k): set(v) for k, v in json.load(open(f"{RUNS}{a.compare}/pred_{which}.json")).items() if v is not None}
         both = [r for r in rows if int(r["id"]) in q]; Y2, P2 = matrices(both, pred); Q2 = matrices(both, {r["id"]: q[int(r["id"])] for r in both})[1]
         d = np.nanmean(f1s(Y2, P2)[0]) - np.nanmean(f1s(Y2, Q2)[0]); l, h = boot(Y2, P2, Q2); cmp = f"{d:+.3f} ({l:+.3f} to {h:+.3f}) vs {a.compare}"
         print("difference in mean F1:", cmp, "| beyond noise" if l > 0 or h < 0 else "| within noise")
     line = dict(time=time.strftime("%F %T"), name=a.name, set=which, model=a.model, prompt=a.prompt, prompt_sha=hashlib.sha256(system.encode()).hexdigest()[:10],
-                batch=a.batch, effort=a.effort, artists=a.artists, n=len(rows), rep=a.rep, mean_f1=f"{m:.4f}", ci_low=f"{lo:.4f}", ci_high=f"{hi:.4f}",
+                batch=a.batch, effort=a.effort, artists=a.artists, n=len(rows), rep=a.rep, mean_f1=f"{m:.4f}",
+                script=os.path.basename(sys.argv[0]), knn=a.knn, ci_low=f"{lo:.4f}", ci_high=f"{hi:.4f}",
                 cost=f"{R.cost:.3f}", paid=f"{R.paid:.3f}", compare=cmp, **{k: f"{F[j]:.3f}" for j, k in enumerate(K)})
     for f in [RUNS + "results.csv"] + ([RUNS + "check_log.csv"] if a.check else []):
-        new = not os.path.exists(f)
-        with open(f, "a", newline="") as h:
-            w = csv.DictWriter(h, list(line)); w.writeheader() if new else None; w.writerow(line)
+        old = list(csv.DictReader(open(f))) if os.path.exists(f) else []
+        cols = list(dict.fromkeys([c for r in old[:1] for c in r] + list(line)))      # new columns are added to the header
+        with open(f, "w", newline="") as h:
+            w = csv.DictWriter(h, cols, restval=""); w.writeheader(); w.writerows(old + [line])
     with open(f"{RUNS}{a.name}/prompt.txt", "w") as f: f.write(system)
     if not a.check:
         with open(f"{RUNS}{a.name}/errors.csv", "w", newline="") as f:

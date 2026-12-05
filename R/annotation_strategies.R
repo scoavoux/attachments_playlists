@@ -2,10 +2,14 @@
 # (LLM with or without similar hand-coded titles, fine-tuned encoder, embeddings
 # or TF-IDF with logistic regression), against the hand-coded titles.
 #
-# Inputs, on S3 under records_w3/playlists_annotations_gold/ (put there by
-# playlist_annotation/upload_predictions.py; BERT writes its own):
-#   eval_<set>.csv                    gold codes: id, title, ..., one 0/1/empty column per category
-#   predictions/<set>/<strategy>.json {"<id>": ["genre", "mood", ...], ...}
+# Predictions are kept on S3, outside the targets store, under
+#   records_w3/playlists_annotations_gold/predictions/<set>/<strategy>.json   {"<id>": ["genre", ...] or null (unanswered)}
+# and every run of tar_make() fetches them (annotation_prediction()). They are
+# computed again only when annotation_compute (in _targets.R) says so for that
+# kind of strategy: paid LLM calls, GPU fine-tuning, embeddings. A computed
+# prediction is uploaded there before being fetched. LLM answers are cached in
+# llm_cache.sqlite (same folder), so a recomputation pays only for prompts never
+# sent before.
 # <set> is annotation_eval_set in _targets.R: "search" while tuning, the
 # validation set for the final scoring. Nothing here depends on which one.
 #
@@ -13,16 +17,51 @@
 # out), the mean over categories and the lowest category, on the titles that
 # every strategy has predicted. 95% intervals: bootstrap over titles.
 
-annotation_categories <- c("genre", "artist", "period", "context", "moment",
-                           "top", "event", "person", "mood")
+annotation_s3_folder <- "records_w3/playlists_annotations_gold"
 
-# Download the gold file and the prediction files of one evaluation set.
-fetch_annotation_strategy_files <- function(strategies, eval_set,
-                                            folder = "records_w3/playlists_annotations_gold",
-                                            dest = "data/annotation_strategies"){
-  keys <- c(gold = paste0("eval_", eval_set, ".csv"),
-            setNames(paste0("predictions/", eval_set, "/", strategies$id, ".json"), strategies$id))
-  purrr::map_chr(keys, function(k) fetch_s3_file(paste0(folder, "/", k), file.path(dest, k)))
+# Run a Python script of playlist_annotation/ from the code folder; stop if it fails.
+run_python <- function(script, args){
+  cmd <- c(file.path("playlist_annotation", script), args)
+  message("python3 ", paste(cmd, collapse = " "))
+  status <- system2("python3", shQuote(cmd))
+  if(!identical(as.integer(status), 0L)) stop("python3 ", script, " failed (exit status ", status, ")")
+  invisible(TRUE)
+}
+
+# Compute one strategy's predictions on eval_<eval_set>.csv (written by
+# write_annotation_eval_sets() in data/annotation/); returns the local JSON file.
+#   llm       args = "<runner script> --model ... --prompt ... [--knn K]"; answers cached in llm_cache.sqlite
+#   baseline  args = "tfidf" | "emb <embedding model>" | "both <embedding model>"
+#   bert      args = "--models <model>" (needs a GPU)
+compute_annotation_prediction <- function(id, kind, args, eval_set, runs = "data/annotation/runs"){
+  if(eval_set == "check") stop("The check set is held back: no more scorings on it.")
+  a <- strsplit(args, " +")[[1]]
+  if(kind == "llm"){
+    cache <- file.path(runs, "cache.sqlite"); cache_key <- paste0(annotation_s3_folder, "/llm_cache.sqlite")
+    if(!file.exists(cache)) fetch_s3_file(cache_key, cache)
+    run_python(a[1], c(id, a[-1], "--set", eval_set, "--force"))
+    initialize_s3()$put_object(Bucket = "scoavoux", Key = cache_key, Body = cache)
+  } else if(kind == "baseline"){
+    run_python("baselines.py", c(a, if(eval_set != "search") c("--predict", eval_set)))
+  } else if(kind == "bert"){
+    run_python("bert_baseline.py", c("--data", "data/annotation/eval_search.csv", a, "--out", runs,
+                                      if(eval_set != "search") c("--predict-data", paste0("data/annotation/eval_", eval_set, ".csv"))))
+  } else stop("Strategy ", id, " (", kind, ") cannot be computed here: its predictions are only fetched.")
+  out <- file.path(runs, id, paste0("pred_", eval_set, ".json"))
+  if(!file.exists(out)) stop("No prediction file ", out, ": does the id match the name the script writes?")
+  out
+}
+
+# Fetch (and first compute and upload, when compute is TRUE) one strategy's
+# predictions. eval_files and deps are passed only so that targets reruns this
+# when the gold codes, the scripts or the prompts change.
+annotation_prediction <- function(id, kind, args, eval_set, compute, eval_files, deps){
+  key <- paste0(annotation_s3_folder, "/predictions/", eval_set, "/", id, ".json")
+  if(isTRUE(compute) && kind != "fixed"){
+    out <- compute_annotation_prediction(id, kind, args, eval_set)
+    initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = out)
+  }
+  fetch_s3_file(key, file.path("data/annotation_strategies", eval_set, paste0(id, ".json")))
 }
 
 read_annotation_gold <- function(file){
@@ -35,6 +74,7 @@ read_annotation_gold <- function(file){
 
 read_annotation_predictions <- function(file){
   p <- jsonlite::fromJSON(file, simplifyVector = FALSE)
+  p <- p[!vapply(p, is.null, TRUE)]     # unanswered titles (null): not scored; [] = no category
   tibble(id = names(p), category = purrr::map(p, ~ unlist(.x) %||% character())) |>
     unnest(category, keep_empty = TRUE) |>
     mutate(pred = 1L) |>
@@ -43,11 +83,11 @@ read_annotation_predictions <- function(file){
 }
 
 # One row per strategy and category (plus "Mean" and "Lowest"): F1, 95% interval, titles.
-score_annotation_strategies <- function(files, strategies, n_boot = 1000, seed = 1){
+score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1000, seed = 1){
   # a format = "file" target drops names: find the files by their name
   pick <- function(name){ f <- files[basename(files) == name]
                           if(length(f) != 1) stop("Missing file: ", name); f }
-  gold <- read_annotation_gold(pick(basename(files[str_detect(basename(files), "^eval_.*\\.csv$")][1])))
+  gold <- read_annotation_gold(gold_file)
   preds <- purrr::map(strategies$id, ~ read_annotation_predictions(pick(paste0(.x, ".json")))) |> setNames(strategies$id)
   ids <- Reduce(intersect, c(list(unique(gold$id)), purrr::map(preds, ~ unique(.x$id))))
   if(length(ids) == 0) stop("No title is shared by the gold file and all the strategies.")

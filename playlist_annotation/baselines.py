@@ -6,12 +6,12 @@
   ... --predict SET                                                   final scoring: train on all search titles, predict eval_SET.csv
 
 With --predict, penalty and thresholds are chosen by 10-fold CV on the search titles, then one model is fitted on all of them and
-predicts every title of eval_SET.csv (writes runs/base_*/pred_SET.json; upload it with upload_predictions.py).
+predicts every title of eval_SET.csv (writes runs/base_*/pred_SET.json). Run from targets (R/annotation_strategies.R).
 
 One regression per category. Penalty and decision thresholds are chosen inside the training folds only. Every title is predicted by models that never
 saw it. Like the LLM, the models know whether the title names one of the playlist's main artists.
 Writes runs/base_*/pred_search.json, the format of run_experiment.py, so compare_final.py can score them next to the LLM runs."""
-import csv, json, os, re, sys, time
+import csv, hashlib, json, os, re, sys, time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1"); os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -92,8 +92,10 @@ def one_fold(a):
     kind, docs, E, art, Y, f, o = a; tr, te = np.where(f != o)[0], np.where(f == o)[0]
     P, best = select_fit(kind, docs, E, art, Y, tr, te, INNER, SEED + 1 + o); return te, P, best
 
-def embed(rows, model, w="search"):
-    p = f"{X.RUNS}emb_{model.replace('/', '_')}{'' if w == 'search' else '_' + w}.npy"
+def embed(rows, model):
+    """Cached by model and by the exact list of titles, so a changed eval file never gets another file's vectors."""
+    h = hashlib.sha256("\n".join(r["title"] for r in rows).encode()).hexdigest()[:10]
+    p = f"{X.RUNS}emb_{model.replace('/', '_')}_{h}.npy"
     if os.path.exists(p): return shorten(np.load(p))
     out, cost = [], 0.0
     for i in range(0, len(rows), 100):
@@ -121,7 +123,7 @@ def predict_set(kind, model, w):
     """Final scoring: fit on all search titles, predict eval_<w>.csv."""
     if w in ("search", "check"): sys.exit("--predict takes the validation set (search is scored by CV; the check titles are held back).")
     t0 = time.time(); rows, Y = load(); new = list(csv.DictReader(open(f"{X.D}eval_{w}.csv"))); allr = rows + new
-    docs = [grams(r["title"]) for r in allr]; E = np.vstack([embed(rows, model), embed(new, model, w)]) if kind != "tfidf" else None
+    docs = [grams(r["title"]) for r in allr]; E = np.vstack([embed(rows, model), embed(new, model)]) if kind != "tfidf" else None
     art = np.array([[float(names_artist(r))] for r in allr]); Yall = np.vstack([Y, -np.ones((len(new), Y.shape[1]), int)])
     P, best = select_fit(kind, docs, E, art, Yall, np.arange(len(rows)), np.arange(len(rows), len(allr)), FOLDS, SEED)
     name = "base_" + kind + ("_" + model.split("/")[-1] if model else ""); save(name, new, P, w)

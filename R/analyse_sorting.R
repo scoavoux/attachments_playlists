@@ -233,7 +233,9 @@ make_user_sorting <- function(snapshot, monthly, play_profiles, user_regimes, pa
 fit_sorting_mixture <- function(user_sorting, params){
   if(!requireNamespace("mclust", quietly = TRUE)) stop("Package mclust is required (install.packages('mclust')).")
   # Mclust(x = <mclustBIC>) evaluates calls to mclustBIC unqualified: attach
-  suppressPackageStartupMessages(require(mclust))
+  # Mclust() evaluates an unqualified mclustBIC() call in its caller's frame: bind it here
+  # rather than attaching mclust (which would mask purrr::map)
+  mclustBIC <- mclust::mclustBIC
   X <- scale(as.matrix(user_sorting[, params$features]))
   if(anyNA(X)) stop("NA in the mixture features: ", paste(params$features[colSums(is.na(X)) > 0], collapse = ", "))
   n <- nrow(X)
