@@ -3,6 +3,10 @@
   python3 playlist_annotation/baselines.py tfidf                      logistic regression on words and letter groups
   python3 playlist_annotation/baselines.py emb  baai/bge-m3           logistic regression on sentence embeddings (OpenRouter, cached)
   python3 playlist_annotation/baselines.py both baai/bge-m3           both sets of features
+  ... --predict SET                                                   final scoring: train on all search titles, predict eval_SET.csv
+
+With --predict, penalty and thresholds are chosen by 10-fold CV on the search titles, then one model is fitted on all of them and
+predicts every title of eval_SET.csv (writes runs/base_*/pred_SET.json; upload it with upload_predictions.py).
 
 One regression per category. Penalty and decision thresholds are chosen inside the training folds only. Every title is predicted by models that never
 saw it. Like the LLM, the models know whether the title names one of the playlist's main artists.
@@ -75,17 +79,21 @@ def features(kind, docs, E, art, train):
     if kind in ("emb", "both"): P.append(sp.csr_matrix(E) if kind == "both" else E)
     return np.hstack([art, E]) if kind == "emb" else sp.hstack(P).tocsr()
 
-def one_fold(a):
-    kind, docs, E, art, Y, f, o = a; tr, te = np.where(f != o)[0], np.where(f == o)[0]; inner = folds(len(tr), INNER, SEED + 1 + o)
-    S = {l: np.zeros((len(tr), Y.shape[1])) for l in LAMBDAS}
-    for v in range(INNER):
+def select_fit(kind, docs, E, art, Y, tr, te, k, seed):
+    """Penalty and thresholds by k-fold CV inside tr, then one model on all of tr predicts te."""
+    inner = folds(len(tr), k, seed); S = {l: np.zeros((len(tr), Y.shape[1])) for l in LAMBDAS}
+    for v in range(k):
         a_, b_ = tr[inner != v], tr[inner == v]; A = features(kind, docs, E, art, a_)
         for l in LAMBDAS: S[l][inner == v] = score(A[b_], fit(A[a_], Y[a_], l))
     best = max(LAMBDAS, key=lambda l: thresholds(S[l], Y[tr])[1].mean()); T = thresholds(S[best], Y[tr])[0]
-    A = features(kind, docs, E, art, tr); return te, score(A[te], fit(A[tr], Y[tr], best)) > T, best
+    A = features(kind, docs, E, art, tr); return score(A[te], fit(A[tr], Y[tr], best)) > T, best
 
-def embed(rows, model):
-    p = f"{X.RUNS}emb_{model.replace('/', '_')}.npy"
+def one_fold(a):
+    kind, docs, E, art, Y, f, o = a; tr, te = np.where(f != o)[0], np.where(f == o)[0]
+    P, best = select_fit(kind, docs, E, art, Y, tr, te, INNER, SEED + 1 + o); return te, P, best
+
+def embed(rows, model, w="search"):
+    p = f"{X.RUNS}emb_{model.replace('/', '_')}{'' if w == 'search' else '_' + w}.npy"
     if os.path.exists(p): return shorten(np.load(p))
     out, cost = [], 0.0
     for i in range(0, len(rows), 100):
@@ -101,16 +109,30 @@ def shorten(E, d=1024):
     """First 1,024 dimensions (Qwen embeddings are trained to allow it), rescaled to length 1."""
     E = E[:, :d].astype(float); return E / np.linalg.norm(E, axis=1, keepdims=True)
 
-def save(name, rows, P):
+def save(name, rows, P, w="search"):
     os.makedirs(X.RUNS + name, exist_ok=True)
-    with open(f"{X.RUNS}{name}/pred_search.json", "w") as f: json.dump({r["id"]: [k for j, k in enumerate(X.K) if P[i, j]] for i, r in enumerate(rows)}, f)
+    with open(f"{X.RUNS}{name}/pred_{w}.json", "w") as f: json.dump({r["id"]: [k for j, k in enumerate(X.K) if P[i, j]] for i, r in enumerate(rows)}, f)
 
 def report(name, Y, P, secs):
     F, tp, fp, fn = X.f1s(Y, P.astype(int)); lo, hi = X.boot(Y, P.astype(int))
-    print(f"{name} [{len(Y)} titles, {FOLDS}-fold CV] mean F1 {np.nanmean(F):.3f} ({lo:.3f}-{hi:.3f})  {secs:.0f}s  " + " ".join(f"{k} {v:.2f}" for k, v in zip(X.K, F)))
+    print(f"{name} [{len(Y)} titles{'' if ' on ' in name else f', {FOLDS}-fold CV'}] mean F1 {np.nanmean(F):.3f} ({lo:.3f}-{hi:.3f})  {secs:.0f}s  " + " ".join(f"{k} {v:.2f}" for k, v in zip(X.K, F)))
+
+def predict_set(kind, model, w):
+    """Final scoring: fit on all search titles, predict eval_<w>.csv."""
+    if w in ("search", "check"): sys.exit("--predict takes the validation set (search is scored by CV; the check titles are held back).")
+    t0 = time.time(); rows, Y = load(); new = list(csv.DictReader(open(f"{X.D}eval_{w}.csv"))); allr = rows + new
+    docs = [grams(r["title"]) for r in allr]; E = np.vstack([embed(rows, model), embed(new, model, w)]) if kind != "tfidf" else None
+    art = np.array([[float(names_artist(r))] for r in allr]); Yall = np.vstack([Y, -np.ones((len(new), Y.shape[1]), int)])
+    P, best = select_fit(kind, docs, E, art, Yall, np.arange(len(rows)), np.arange(len(rows), len(allr)), FOLDS, SEED)
+    name = "base_" + kind + ("_" + model.split("/")[-1] if model else ""); save(name, new, P, w)
+    print(f"{name}: trained on {len(rows)} search titles (penalty {best}), predicted {len(new)} titles of {w} -> {X.RUNS}{name}/pred_{w}.json  {time.time() - t0:.0f}s")
+    Yn = np.array([[int(r[k]) if r.get(k) else -1 for k in X.K] for r in new])
+    if (Yn >= 0).any(): report(name + f" on {w}", Yn, P, time.time() - t0)
 
 if __name__ == "__main__":
-    kind = sys.argv[1]; model = sys.argv[2] if len(sys.argv) > 2 else ""; t0 = time.time(); rows, Y = load()
+    a = [x for x in sys.argv[1:] if x != "--predict"]
+    if "--predict" in sys.argv: w = sys.argv[sys.argv.index("--predict") + 1]; a.remove(w); predict_set(a[0], a[1] if len(a) > 1 else "", w); sys.exit()
+    kind = a[0]; model = a[1] if len(a) > 1 else ""; t0 = time.time(); rows, Y = load()
     docs = [grams(r["title"]) for r in rows]; E = embed(rows, model) if kind != "tfidf" else None
     art = np.array([[float(names_artist(r))] for r in rows]); f = folds(len(rows), FOLDS, SEED); P = np.zeros(Y.shape, bool); L = []
     with ProcessPoolExecutor(4) as ex:

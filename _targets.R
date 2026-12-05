@@ -54,7 +54,7 @@ annotation_strategies <- tibble::tribble(
   ~id,                            ~label,                                              ~family,
   "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",
   "gpt51_production",             "GPT-5.1, one prompt per category (first pipeline)", "First pipeline",
-  "bert_xlmr_large",              "XLM-RoBERTa large, fine-tuned",                     "Robustness check",
+  "bert_xlm-roberta-large",       "XLM-RoBERTa large, fine-tuned",                     "Robustness check",
   "base_both_qwen3-embedding-8b", "Qwen3 embeddings + TF-IDF, logistic",               "Robustness check",
   "base_emb_qwen3-embedding-8b",  "Qwen3 embeddings, logistic",                        "Robustness check",
   "base_emb_bge-m3",              "BGE-M3 embeddings, logistic",                       "Robustness check",
