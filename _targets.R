@@ -55,8 +55,14 @@ annotation_input_keys <- c(
   split         = "records_w3/playlists_annotations_gold/inputs/split.csv",
   round1_tracks = "records_w3/playlists_annotations_gold/inputs/round1_tracks.jsonl",
   # the gold's 1,000 all-9 titles before reconciliation: majority code + dissenting coder (JSB, AR, SC)
-  coders        = "records_w3/playlists_annotations_gold/inputs/groundtruth_coders.csv"
+  coders        = "records_w3/playlists_annotations_gold/inputs/groundtruth_coders.csv",
+  # titles of the played-from playlists, fetched from the Deezer API (scripts/fetch_deezer_playlists.py)
+  played_titles = "records_w3/playlists_annotations_gold/inputs/played_playlists.jsonl.gz"
 )
+# Validation set (R/annotation_validation.R): drawn once, then frozen on S3
+# (inputs/validation_sample.csv); every title double-coded blind, then reconciled.
+annotation_validation_sizes <- c(personal = 1000, friends = 250, editorial = 200, pilot = 50)
+annotation_validation_seed  <- 20261206
 # Annotation strategies (R/annotation_strategies.R), scored on annotation_eval_set:
 # "search" while tuning; the validation set for the final scoring.
 # Predictions are FETCHED from S3 (records_w3/playlists_annotations_gold/predictions/)
@@ -310,6 +316,14 @@ list(
   tar_target(annotation_intercoder, compute_intercoder_agreement(
                                       annotation_input_files[names(annotation_input_keys) == "coders"],
                                       annotation_input_files[names(annotation_input_keys) == "gold"])),
+  tar_target(annotation_validation_sample, draw_annotation_validation_sample(
+                                      playlists_raw, played_playlists,
+                                      annotation_input_files[names(annotation_input_keys) == "played_titles"], editorial_raw_file,
+                                      annotation_input_files[names(annotation_input_keys) == "round1"],
+                                      annotation_validation_sizes, annotation_validation_seed),
+                                    format = "file", repository = "local"),
+  tar_target(annotation_validation_sheets, write_annotation_validation_sheets(annotation_validation_sample),
+                                    format = "file", repository = "local"),
   # data/annotation/eval_<set>.csv, one per set of the split (never open eval_check.csv)
   tar_target(annotation_eval_files, write_annotation_eval_sets(annotation_dev_set,
                                       annotation_input_files[names(annotation_input_keys) == "split"],
