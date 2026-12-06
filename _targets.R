@@ -336,7 +336,7 @@ list(
   tar_target(annotation_py_baseline, c("playlist_annotation/run_experiment.py", "playlist_annotation/baselines.py"),
                                     format = "file", repository = "local"),
   tar_target(annotation_py_bert,    "playlist_annotation/bert_baseline.py", format = "file", repository = "local"),
-  tar_target(annotation_py_fixed,   "none"),
+  tar_target(annotation_py_fixed,   "none", format = "rds"),   # fixed predictions run no script
   annotation_prediction_targets,
   tar_target(annotation_strategy_scores, score_annotation_strategies(
                                       annotation_eval_files[basename(annotation_eval_files) == paste0("eval_", annotation_eval_set, ".csv")],
