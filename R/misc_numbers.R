@@ -32,7 +32,7 @@ subset_slug <- c("all songs" = "all", "3 contexts (as in figures)" = "3ctx",
 
 make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, streams_overview,
                               context_around_like, poisson_negbin_files, annotation_strategy_scores,
-                              annotation_eval_set,
+                              annotation_eval_set, annotation_intercoder,
                               groundtruth_summary, editorial_shares, editorial_accounts, editorial_misc,
                               genre_div, playlists_socdem,
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
@@ -148,6 +148,15 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
         transmute(name = str_glue("annotation_{slug}_n_titles"), value = n_titles,
                   description = str_glue("Annotation strategy {id}: titles scored ({annotation_eval_set} set, predicted by every strategy)")),
       "annotation_strategy_scores")
+  ic_lab <- c(all_agree = "share of titles where the 3 coders agreed", fleiss_kappa = "Fleiss' kappa",
+              pair_kappa = "mean pairwise Cohen's kappa", pair_f1 = "mean pairwise F1 (positive agreement)",
+              coder_f1 = "mean F1 of a coder against the reconciled gold", overturned = "share of 2-1 votes settled for the minority")
+  add(annotation_intercoder %>% mutate(cat = slugify(category)) %>%
+        pivot_longer(c(value, lo, hi), names_to = "stat") %>%
+        transmute(name = str_glue("intercoder_{cat}_{measure}{if_else(stat == 'value', '', paste0('_', stat))}"), value,
+                  description = str_glue("Gold standard, {n_titles} titles coded by 3 coders ({coders}), {category}: ",
+                                         "{ic_lab[measure]}{c(value = '', lo = ' (95% interval, low)', hi = ' (95% interval, high)')[stat]}")),
+      "annotation_intercoder (inputs/groundtruth_coders.csv)")
   add(groundtruth_summary, "groundtruth_summary (data/groundtruth_reconciliation.csv)")
 
   # Editorial playlists

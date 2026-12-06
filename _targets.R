@@ -53,7 +53,9 @@ annotation_input_keys <- c(
   corrections   = "records_w3/playlists_annotations_gold/inputs/corrections_manual.csv",
   owner_group   = "records_w3/playlists_annotations_gold/inputs/round1_owner_group.csv",
   split         = "records_w3/playlists_annotations_gold/inputs/split.csv",
-  round1_tracks = "records_w3/playlists_annotations_gold/inputs/round1_tracks.jsonl"
+  round1_tracks = "records_w3/playlists_annotations_gold/inputs/round1_tracks.jsonl",
+  # the gold's 1,000 all-9 titles before reconciliation: majority code + dissenting coder (JSB, AR, SC)
+  coders        = "records_w3/playlists_annotations_gold/inputs/groundtruth_coders.csv"
 )
 # Annotation strategies (R/annotation_strategies.R), scored on annotation_eval_set:
 # "search" while tuning; the validation set for the final scoring.
@@ -305,6 +307,9 @@ list(
                                     format = "rds"),
   tar_target(annotation_contested_file, write_annotation_contested(annotation_dev_set, "data/annotation/contested_codes.csv"),
                                     format = "file", repository = "local"),
+  tar_target(annotation_intercoder, compute_intercoder_agreement(
+                                      annotation_input_files[names(annotation_input_keys) == "coders"],
+                                      annotation_input_files[names(annotation_input_keys) == "gold"])),
   # data/annotation/eval_<set>.csv, one per set of the split (never open eval_check.csv)
   tar_target(annotation_eval_files, write_annotation_eval_sets(annotation_dev_set,
                                       annotation_input_files[names(annotation_input_keys) == "split"],
@@ -498,6 +503,7 @@ list(
                                       poisson_negbin_files = tbl_poisson_negbin,
                                       annotation_strategy_scores = annotation_strategy_scores,
                                       annotation_eval_set = annotation_eval_set,
+                                      annotation_intercoder = annotation_intercoder,
                                       groundtruth_summary = groundtruth_summary,
                                       editorial_shares = editorial_shares,
                                       editorial_accounts = editorial_accounts,

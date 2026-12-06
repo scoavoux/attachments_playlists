@@ -151,3 +151,59 @@ write_annotation_contested <- function(dev, file){
 fetch_annotation_inputs <- function(keys, dest = "data/annotation/inputs"){
   purrr::imap_chr(keys, function(k, nm) fetch_s3_file(k, file.path(dest, basename(k)))) |> setNames(names(keys))
 }
+
+# Intercoder agreement on the gold standard (1,000 titles x 9 categories, coded
+# independently by three coders before reconciliation). The input has the
+# majority code (valeur) and the dissenting coder (disagrees: NA when all three
+# agreed; always 2 against 1 since codes are binary), from which each coder's
+# code is rebuilt. Codes are those of the codebook at the time (before the rules
+# of R/annotation_decisions.R). Measures, by category and as the mean over the 9:
+#   all_agree    share of titles where the three coders agreed
+#   fleiss_kappa Fleiss' kappa (3 coders)
+#   pair_kappa   mean of the 3 pairwise Cohen's kappas
+#   pair_f1      mean of the 3 pairwise F1s (positive agreement): comparable to a model's F1
+#   coder_f1     mean F1 of each coder against the reconciled gold (optimistic: each coder
+#                is one of the three who made the gold)
+#   overturned   share of 2-1 votes where the reconciled code is the minority's
+# 95% intervals: bootstrap over titles (same draws for every category).
+compute_intercoder_agreement <- function(coders_file, gold_file, n_boot = 1000, seed = 1){
+  d <- read_csv(coders_file, col_types = cols(.default = "c")) |>
+    mutate(valeur = as.integer(valeur))
+  coders <- sort(unique(na.omit(d$disagrees)))
+  for(k in coders) d[[k]] <- if_else(d$disagrees %in% k, 1L - d$valeur, d$valeur)
+  final <- read_csv(gold_file, col_types = cols(.default = "c")) |>
+    transmute(title, cat, final = as.integer(valeur)) |> distinct(title, cat, .keep_all = TRUE)
+  d <- d |> left_join(final, by = c("title", "cat"))
+  if(anyNA(d$final)) stop(sum(is.na(d$final)), " coded titles are missing from the reconciled gold")
+  titles <- unique(d$title)
+  f1 <- function(a, b) { tp <- sum(a & b); n <- sum(a) + sum(b); if(n == 0) NA_real_ else 2 * tp / n }
+  kappa2 <- function(a, b) { po <- mean(a == b); pe <- mean(a) * mean(b) + mean(1 - a) * mean(1 - b)
+                             if(pe == 1) NA_real_ else (po - pe) / (1 - pe) }
+  pairs <- combn(coders, 2, simplify = FALSE)
+  measures <- function(x){
+    M <- as.matrix(x[, coders]); n1 <- rowSums(M); m <- length(coders)
+    P <- mean((n1^2 + (m - n1)^2 - m) / (m * (m - 1))); p <- mean(M); pe <- p^2 + (1 - p)^2
+    split <- !is.na(x$disagrees)
+    c(all_agree    = mean(!split),
+      fleiss_kappa = if(pe == 1) NA_real_ else (P - pe) / (1 - pe),
+      pair_kappa   = mean(sapply(pairs, function(q) kappa2(x[[q[1]]], x[[q[2]]]))),
+      pair_f1      = mean(sapply(pairs, function(q) f1(x[[q[1]]], x[[q[2]]]))),
+      coder_f1     = mean(sapply(coders, function(k) f1(x[[k]], x$final))),
+      overturned   = if(any(split)) mean(x$final[split] != x$valeur[split]) else NA_real_)
+  }
+  by_cat <- function(x) purrr::map(split(x, x$cat), measures)
+  est <- by_cat(d)
+  set.seed(seed)
+  idx <- split(seq_len(nrow(d)), d$title)
+  boot <- purrr::map(seq_len(n_boot), function(b) by_cat(d[unlist(idx[sample(titles, replace = TRUE)], use.names = FALSE), ]))
+  out <- purrr::imap_dfr(est, function(e, k){
+    B <- sapply(boot, `[[`, k)                                    # measures x draws
+    tibble(category = k, measure = names(e), value = unname(e),
+           lo = apply(B, 1, quantile, .025, na.rm = TRUE), hi = apply(B, 1, quantile, .975, na.rm = TRUE))
+  })
+  mean_of <- function(l) Reduce(`+`, l) / length(l)
+  Bm <- sapply(boot, mean_of)
+  bind_rows(out, tibble(category = "Mean", measure = names(est[[1]]), value = unname(mean_of(est)),
+                        lo = apply(Bm, 1, quantile, .025, na.rm = TRUE), hi = apply(Bm, 1, quantile, .975, na.rm = TRUE))) |>
+    mutate(n_titles = length(titles), coders = paste(coders, collapse = ", "))
+}
