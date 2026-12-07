@@ -76,6 +76,7 @@ annotation_input_keys <- c(
 # (inputs/validation_sample.csv); every title double-coded blind, then reconciled.
 annotation_validation_sizes <- c(personal = 1000, friends = 250, editorial = 200, pilot = 50)
 annotation_validation_seed  <- 20261206
+annotation_validation_sheets_r2 <- c("personal_ctl", "friends_ctl", "editorial")   # round-2 sheets
 # Annotation strategies (R/annotation_strategies.R), scored on annotation_eval_set:
 # "search" while tuning; the validation set for the final scoring.
 # Predictions are FETCHED from S3 (records_w3/playlists_annotations_gold/predictions/)
@@ -84,7 +85,7 @@ annotation_validation_seed  <- 20261206
 # minutes, embeddings paid; bert: GPU), uploaded, then fetched. "fixed"
 # predictions are only fetched. id = file name, and the name the script writes.
 annotation_compute  <- c(llm = FALSE, baseline = FALSE, bert = FALSE)
-annotation_eval_set <- "search"   # or "validation_personal", "validation_pilot", "validation_others"
+annotation_eval_set <- "search"   # or "validation_personal", "validation_pilot", "validation_personal_ctl", "validation_friends_ctl", "validation_editorial"
 annotation_strategies <- tibble::tribble(
   ~id,                            ~label,                                              ~family,            ~kind,      ~args,
   "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",    "llm",      "run_knn.py --model mistralai/mistral-large-4-0 --prompt playlist_annotation/prompts/joint/v9.txt --batch 50 --effort low --artists --knn 10",
@@ -379,11 +380,29 @@ list(
   # every run: a newly finalized batch updates them); tracklist artists frozen on S3
   tar_target(annotation_validation_tracks, fetch_validation_tracks(annotation_validation_sample),
                                     format = "file", repository = "local"),
-  tar_target(annotation_validation_final, fetch_validation_final(c("personal", "pilot", "others")),
+  # Round 2 (2026-12-07, R/annotation_control.R): the analysis moved to the control group. Production input = every
+  # title the Mistral batch annotates (members' own playlists + user and editorial playlists they played from, with
+  # top-5 artists); 500 personal and 250 friends' titles drawn again from it (sheets personal_ctl, friends_ctl), the
+  # 150 non-pilot editorial titles kept (sheet editorial). Batches 6-10 of the personal sheet and the others sheet
+  # are abandoned.
+  tar_target(annotation_production_input, build_annotation_input(playlists_raw, played_playlists,
+                                      annotation_input_files[names(annotation_input_keys) == "played_titles"], editorial_raw_file,
+                                      automatic_favourites_file,
+                                      dest = paste0("data/annotation/production/annotation_input_", sample_params$sample, ".csv")),
+                                    format = "file", repository = "local"),
+  tar_target(annotation_validation_sample_round2, draw_annotation_validation_round2(
+                                      annotation_production_input, annotation_validation_sample,
+                                      annotation_input_files[names(annotation_input_keys) == "played_titles"]),
+                                    format = "file", repository = "local"),
+  tar_target(annotation_validation_sheets_round2, write_annotation_validation_sheets(annotation_validation_sample_round2),
+                                    format = "file", repository = "local"),
+  tar_target(annotation_validation_final, fetch_validation_final(c("personal", "pilot", annotation_validation_sheets_r2)),
                                     format = "file", repository = "local", cue = tar_cue("always")),
-  tar_target(annotation_validation_eval_files, purrr::map_chr(seq_along(annotation_validation_final), function(i)
+  tar_target(annotation_validation_eval_files, purrr::map_chr(seq_along(annotation_validation_final), function(i){
+                                      sh <- names(annotation_validation_final)[i]
                                       write_validation_eval_set(annotation_validation_final[i], annotation_validation_tracks,
-                                                                annotation_validation_sample, names(annotation_validation_final)[i])),
+                                                                if(sh %in% annotation_validation_sheets_r2) annotation_validation_sample_round2
+                                                                else annotation_validation_sample, sh) }),
                                     format = "file", repository = "local"),
   # data/annotation/eval_<set>.csv, one per set of the split (never open eval_check.csv)
   tar_target(annotation_eval_files, write_annotation_eval_sets(annotation_dev_set,

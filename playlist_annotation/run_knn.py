@@ -40,16 +40,20 @@ def neighbours(r):
         seen.add(norm(p["title"])); out.append({"titre": p["title"], "categories": [k for k in X.K if p[k] == "1"]})
     return out
 
+def user_message(batch, artists):
+    """The user message for a list of rows (ids 1..n, local to the request); also used by mistral_batch.py."""
+    lines = []
+    for i, r in enumerate(batch, 1):
+        e = {"id": i, "titre": r["title"]}
+        if artists and r["artists"] != "[]": e["artistes"] = json.loads(r["artists"])
+        n = neighbours(r)
+        if n: e["exemples"] = n
+        lines.append(json.dumps(e, ensure_ascii=False))
+    return "\n".join(lines)
+
 class KNN(X.Runner):
     def label(self, batch, depth=0):
-        lines = []
-        for i, r in enumerate(batch, 1):
-            e = {"id": i, "titre": r["title"]}
-            if self.a.artists and r["artists"] != "[]": e["artistes"] = json.loads(r["artists"])
-            n = neighbours(r)
-            if n: e["exemples"] = n
-            lines.append(json.dumps(e, ensure_ascii=False))
-        text, got, n = self.call("\n".join(lines)), {}, {}
+        text, got, n = self.call(user_message(batch, self.a.artists)), {}, {}
         if text:
             try:
                 for x in json.loads(text)["labels"]:
@@ -63,6 +67,7 @@ class KNN(X.Runner):
                                      {k: v for h in (left[:len(left) // 2], left[len(left) // 2:]) if h for k, v in self.label(h, depth + 1).items()})
         return res
 
-X.Runner = KNN
-if "--knn" not in sys.argv: sys.argv += ["--knn", "5"]      # logged in results.csv
-X.main()
+if __name__ == "__main__":
+    X.Runner = KNN
+    if "--knn" not in sys.argv: sys.argv += ["--knn", "5"]      # logged in results.csv
+    X.main()

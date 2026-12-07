@@ -98,11 +98,13 @@ similarity_order <- function(t){
 write_annotation_validation_sheets <- function(sample_file, coders = c("coder1", "coder2"), batch_size = 100, seed = 1,
                                                dir = "data/annotation/validation",
                                                folder = "records_w3/playlists_annotations_gold/inputs/validation_sheets/blank"){
-  smp <- read_csv(sample_file, col_types = cols(.default = "c")) |>
-    mutate(sheet = case_when(part == "pilot" ~ "pilot", stratum == "personal" ~ "personal", TRUE ~ "others"),
-           title_norm = norm_title(title))
+  smp <- read_csv(sample_file, col_types = cols(.default = "c"))
+  # first sample: sheets from part and stratum; round-2 sample: its own sheet column
+  if(!"sheet" %in% names(smp)) smp <- smp |>
+    mutate(sheet = case_when(part == "pilot" ~ "pilot", stratum == "personal" ~ "personal", TRUE ~ "others"))
+  smp <- smp |> mutate(title_norm = norm_title(title))
   out <- c()
-  for(p in c("pilot", "personal", "others")){
+  for(p in unique(smp$sheet)){
     x <- smp |> filter(sheet == p) |> arrange(sample_id) |> group_by(title_norm) |>
       summarise(sample_ids = paste(sample_id, collapse = " "), title = str_trim(first(title)),
                 link = paste0("https://www.deezer.com/playlist/", first(playlist_id)), .groups = "drop")
@@ -251,8 +253,8 @@ fetch_validation_tracks <- function(sample_file, key = paste0(annotation_s3_fold
 # titles of <sheet>_final.csv, rules of R/annotation_decisions.R applied (no single-title corrections) and codes
 # contradicting the explicit-word rules left out (NA), as in the gold; artists = the 5 most frequent artists of the
 # title's first sample playlist ("[]" when unknown); source = sheet; id = rank of title_norm in code-point order.
+# The round-2 sample (draw_annotation_validation_round2()) carries the artists itself: tracks_file is then ignored.
 write_validation_eval_set <- function(final_file, tracks_file, sample_file, sheet, dir = "data/annotation"){
-  tr <- read_csv(tracks_file, col_types = "cic")
   smp <- read_csv(sample_file, col_types = cols(.default = "c"))
   top5 <- function(a){
     a <- a[!is.na(a) & a != ""]; if(!length(a)) return("[]")
@@ -260,7 +262,10 @@ write_validation_eval_set <- function(final_file, tracks_file, sample_file, shee
     a <- names(n)[order(-as.integer(n), seq_along(n), method = "radix")][seq_len(min(5, length(n)))]
     paste0("[", paste(vapply(a, function(x) as.character(jsonlite::toJSON(x, auto_unbox = TRUE)), ""), collapse = ", "), "]")
   }
-  art <- tr |> arrange(playlist_id, pos) |> group_by(playlist_id) |> summarise(artists = top5(artist), .groups = "drop")
+  art <- if("artists" %in% names(smp)) distinct(smp, playlist_id, artists) else
+    read_csv(tracks_file, col_types = "cic") |> arrange(playlist_id, pos) |> group_by(playlist_id) |>
+      summarise(artists = top5(artist), .groups = "drop")
+  smp <- select(smp, -any_of("artists"))
   no_corr <- tibble(title_norm = character(), category = character(), value = integer(), reason = character())
   d <- read_csv(final_file, col_types = cols(.default = "c")) |>
     mutate(across(all_of(annotation_categories), as.integer), title = str_trim(title), title_norm = norm_title(title)) |>

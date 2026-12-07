@@ -1,0 +1,145 @@
+# Annotation of the control group's playlists (decision 2026-12-07): the titles the at-scale run (Mistral batch,
+# playlist_annotation/mistral_batch.py) annotates, and the round-2 validation sample drawn from them.
+#
+# Production input (build_annotation_input()), one row per playlist:
+#   personal   the control group members' own playlists (playlists_raw: automatic favourites and empty titles out)
+#   friends    playlists of other users the members played from (title from the Deezer API fetch, or from the
+#              playlists file when the owner is in the group file)
+#   editorial  Deezer-side playlists the members played from (scraped editorial list, or a non-user account type)
+# artists = the 5 most frequent artists of the playlist's tracklist, ties broken by first appearance, as in the
+# validation eval sets (tracklist from the playlists file, else from the Deezer API fetch; "[]" when unknown).
+# id = "pl" + playlist id: never equal to an id of eval_search.csv (run_knn.py drops an example with the same id).
+
+ok_playlist_title <- function(t) !is.na(t) & str_trim(t) != ""
+
+# JSON array of artist names, in the format of the eval sets ('["A", "B"]')
+artists_json <- function(lst){
+  u <- unique(unlist(lst)); enc <- setNames(vapply(u, function(x) as.character(jsonlite::toJSON(x, auto_unbox = TRUE)), ""), u)
+  vapply(lst, function(a) if(!length(a)) "[]" else paste0("[", paste(enc[a], collapse = ", "), "]"), "")
+}
+
+# Tracklists of the Deezer API fetch (jsonl, gz or not): playlist_id, pos, artist
+read_played_playlist_tracks <- function(f){
+  rs <- purrr::map(readLines(f, warn = FALSE, encoding = "UTF-8"), jsonlite::fromJSON, simplifyVector = FALSE)
+  rs <- purrr::keep(rs, ~ identical(.x$status, "ok") && length(.x$tracks) > 0)
+  tibble(playlist_id = normid_r(rep(purrr::map_chr(rs, ~ as.character(.x$id)), purrr::map_int(rs, ~ length(.x$tracks)))),
+         pos = unlist(purrr::map(rs, ~ seq_along(.x$tracks))),
+         artist = unlist(purrr::map(rs, ~ purrr::map_chr(.x$tracks, function(t) t[[3]] %||% NA_character_))))
+}
+
+# Top-5 artists of the given playlist ids: tibble(playlist_id, artists). Playlists file first (the source of the
+# validation eval sets), then the API tracklists for the ids it does not hold.
+playlist_top5_artists <- function(ids, played_titles_file, sources = genre_sources, memory_limit = "8GB", threads = 4L){
+  ids <- unique(normid_r(ids))
+  con <- duck_connect(memory_limit = memory_limit, threads = threads)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  duckdb::duckdb_register(con, "ids_r", tibble(playlist_id = as.numeric(ids)))
+  DBI::dbExecute(con, "CREATE TEMP TABLE ids AS SELECT DISTINCT CAST(playlist_id AS BIGINT) AS playlist_id FROM ids_r")
+  DBI::dbExecute(con, sprintf("
+    CREATE TEMP TABLE pt AS
+    SELECT p.playlist_id, u.pos, u.song_id FROM (SELECT DISTINCT playlist_id, tracks FROM read_parquet('%s')) p
+    SEMI JOIN ids ON p.playlist_id = ids.playlist_id,
+    LATERAL (SELECT generate_subscripts(p.tracks.list, 1) AS pos, unnest(p.tracks.list).element AS song_id) u",
+    s3_uri(playlists_key)))
+  DBI::dbExecute(con, sprintf("
+    CREATE TEMP TABLE tr AS
+    WITH sn AS (SELECT song_id, any_value(artist_id) AS artist_id FROM read_parquet('%s') WHERE song_id IN (SELECT song_id FROM pt) GROUP BY song_id),
+    so AS (SELECT CAST(song_id AS BIGINT) AS song_id, any_value(CAST(artist_id AS BIGINT)) AS artist_id FROM read_parquet('%s')
+           WHERE TRY_CAST(song_id AS BIGINT) IN (SELECT song_id FROM pt) GROUP BY 1),
+    ar AS (SELECT artist_id, any_value(name) AS name FROM read_parquet('%s') GROUP BY artist_id)
+    SELECT pt.playlist_id, pt.pos, coalesce(ar.name, '') AS artist
+    FROM pt LEFT JOIN sn USING (song_id) LEFT JOIN so ON pt.song_id = so.song_id
+    LEFT JOIN ar ON ar.artist_id = coalesce(sn.artist_id, so.artist_id)",
+    s3_uri(sources$songs_new), s3_uri(sources$songs_old), s3_uri(sources$artists_items)))
+  have <- DBI::dbGetQuery(con, "SELECT DISTINCT playlist_id FROM tr")$playlist_id |> normid_r()
+  api <- read_played_playlist_tracks(played_titles_file) |> filter(playlist_id %in% setdiff(ids, have))
+  duckdb::duckdb_register(con, "api_r", api |> mutate(playlist_id = as.numeric(playlist_id)))
+  DBI::dbExecute(con, "INSERT INTO tr SELECT CAST(playlist_id AS BIGINT), pos, coalesce(artist, '') FROM api_r")
+  top <- DBI::dbGetQuery(con, "
+    WITH c AS (SELECT playlist_id, artist, count(*) AS n, min(pos) AS first FROM tr WHERE artist <> '' GROUP BY ALL),
+    r AS (SELECT *, row_number() OVER (PARTITION BY playlist_id ORDER BY n DESC, first) AS rk FROM c)
+    SELECT playlist_id, list(artist ORDER BY rk) AS artists FROM r WHERE rk <= 5 GROUP BY playlist_id")
+  out <- tibble(playlist_id = normid_r(top$playlist_id), artists = artists_json(top$artists))
+  message(sprintf("top-5 artists: %d of %d playlists (%d from the API fetch)", nrow(out), length(ids),
+                  sum(out$playlist_id %in% api$playlist_id)))
+  tibble(playlist_id = ids) |> left_join(out, by = "playlist_id") |> mutate(artists = coalesce(artists, "[]"))
+}
+
+# Titles of playlists held in the playlists file (owner in the group file): playlist_id, title
+playlist_file_titles <- function(ids){
+  con <- duck_connect(); on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  duckdb::duckdb_register(con, "ids_r", tibble(playlist_id = as.numeric(unique(normid_r(ids)))))
+  DBI::dbGetQuery(con, sprintf("SELECT DISTINCT p.playlist_id, p.title FROM read_parquet('%s') p
+    SEMI JOIN (SELECT CAST(playlist_id AS BIGINT) AS playlist_id FROM ids_r) i ON p.playlist_id = i.playlist_id",
+    s3_uri(playlists_key))) |>
+    as_tibble() |> mutate(playlist_id = normid_r(playlist_id)) |> distinct(playlist_id, .keep_all = TRUE)
+}
+
+build_annotation_input <- function(playlists_raw, played_playlists, played_titles_file, editorial_raw_file,
+                                   automatic_favourites_file, dest = "data/annotation/control/annotation_input.csv"){
+  auto <- read_csv(automatic_favourites_file, col_types = cols(.default = "c"))$playlist_id |> normid_r()
+  own <- playlists_raw |> filter_personal_playlists() |>
+    transmute(playlist_id = normid_r(playlist_id), title, stratum = "personal", n_plays = NA_real_, n_users = NA_real_) |>
+    filter(ok_playlist_title(title)) |> distinct(playlist_id, .keep_all = TRUE)
+  fetched <- read_played_playlist_titles(played_titles_file) |> distinct(pid, .keep_all = TRUE)
+  ed <- read_csv(editorial_raw_file, col_types = cols(.default = "c")) |> transmute(pid = normid_r(id), title_ed = title) |>
+    distinct(pid, .keep_all = TRUE)
+  oth <- played_playlists$other |> mutate(pid = normid_r(pid)) |> filter(!pid %in% own$playlist_id, !pid %in% auto)
+  pf <- playlist_file_titles(oth$pid) |> rename(pid = playlist_id, title_pf = title)
+  other <- oth |> left_join(fetched, by = "pid") |> left_join(ed, by = "pid") |> left_join(pf, by = "pid") |>
+    mutate(stratum = case_when(is_editorial_scraped | !is.na(title_ed) ~ "editorial",
+                               !is.na(title_pf) | account_type == "user" ~ "friends",
+                               !is.na(account_type) ~ "editorial"),
+           title = coalesce(title_ed, title_pf, title)) |>
+    filter(!is.na(stratum), ok_playlist_title(title), !is_loved_track %in% TRUE, !title %in% favorites_playlists_titles) |>
+    transmute(playlist_id = pid, title, stratum, n_plays, n_users)
+  message(sprintf("played-from playlists: %d ids, %d with a usable title (%d friends, %d editorial)", nrow(oth), nrow(other),
+                  sum(other$stratum == "friends"), sum(other$stratum == "editorial")))
+  d <- bind_rows(own, other)
+  d <- d |> left_join(playlist_top5_artists(d$playlist_id, played_titles_file), by = "playlist_id") |>
+    mutate(id = paste0("pl", playlist_id), title = str_trim(title), title_norm = norm_title(title)) |>
+    select(id, playlist_id, stratum, title, title_norm, artists, n_plays, n_users)
+  message(sprintf("annotation input: %d playlists (%s); %d distinct titles", nrow(d),
+                  paste(names(table(d$stratum)), table(d$stratum), sep = " ", collapse = ", "), n_distinct(d$title_norm)))
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  write_csv(d, dest)
+  dest
+}
+
+# Round-2 validation sample (decision 2026-12-07): the analysis moved to the control group, so the 500 personal
+# titles not coded yet (batches 6-10 of the respondents' sheet, abandoned) and the 250 friends' titles (others
+# sheet, not coded) are drawn again, from the control group's playlists (the production input):
+#   personal_ctl  simple random sample of the members' own playlists
+#   friends_ctl   other users' playlists they played from, proportional to plays, without replacement
+#   editorial     the 150 non-pilot editorial titles of the first sample, kept as drawn
+# Batches 1-5 of the respondents' personal sheet and the editorial pilot stay as they are.
+# Drawn once and frozen on S3 (delete the object by hand to redraw), with each playlist's top-5 artists.
+# Sample ids: K0001... (in random order, strata mixed).
+draw_annotation_validation_round2 <- function(input_file, first_sample_file, played_titles_file,
+                                              sizes = c(personal = 500, friends = 250), seed = 20261207,
+                                              key = paste0(annotation_s3_folder, "/inputs/validation_sample_round2.csv"),
+                                              dest = "data/annotation/validation/validation_sample_round2.csv"){
+  if(nrow(list_s3_objects(key)) > 0) return(fetch_s3_file(key, dest))
+  inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d"))
+  set.seed(seed)
+  pers <- filter(inp, stratum == "personal"); fr <- filter(inp, stratum == "friends")
+  i <- sample.int(nrow(pers), sizes[["personal"]])
+  j <- sample.int(nrow(fr), sizes[["friends"]], prob = fr$n_plays)
+  new <- bind_rows(
+    pers[i, ] |> transmute(stratum = "personal", playlist_id, title, artists, n_plays = NA_real_, draw = row_number(),
+                           frame_n = nrow(pers), frame_plays = NA_real_),
+    fr[j, ] |> transmute(stratum = "friends", playlist_id, title, artists, n_plays, draw = row_number(),
+                         frame_n = nrow(fr), frame_plays = sum(fr$n_plays))) |>
+    mutate(.o = sample.int(n())) |> arrange(.o) |> mutate(sample_id = sprintf("K%04d", row_number()), part = "round2") |>
+    select(-.o)
+  ed <- read_csv(first_sample_file, col_types = cols(.default = "c")) |> filter(stratum == "editorial", part == "main") |>
+    mutate(across(c(n_plays, draw, frame_n, frame_plays), as.numeric))
+  ed <- ed |> left_join(playlist_top5_artists(ed$playlist_id, played_titles_file), by = "playlist_id")
+  smp <- bind_rows(new, ed) |>
+    mutate(sheet = case_when(stratum == "personal" ~ "personal_ctl", stratum == "friends" ~ "friends_ctl", TRUE ~ "editorial")) |>
+    select(sample_id, part, sheet, stratum, playlist_id, title, artists, n_plays, draw, frame_n, frame_plays)
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  write_csv(smp, dest)
+  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
+  dest
+}
