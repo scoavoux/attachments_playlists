@@ -129,3 +129,86 @@ write_annotation_validation_sheets <- function(sample_file, coders = c("coder1",
   }
   out
 }
+
+# Filled validation sheet -> one row per title row (title_norm, sample_ids, title, link, comment, batch, the 9
+# categories). Samuel codes the 1s only: blanks stay NA unless blank_to_zero (an unfinished batch is all blank).
+# batches: worksheet names to read (default all).
+read_validation_sheet <- function(f, batches = NULL, blank_to_zero = FALSE){
+  sh <- readxl::excel_sheets(f); if(!is.null(batches)) sh <- intersect(sh, batches)
+  purrr::map(sh, ~ readxl::read_excel(f, sheet = .x, col_types = "text") |> mutate(batch = .x)) |>
+    bind_rows() |>
+    mutate(across(all_of(annotation_categories),
+                  ~ if(blank_to_zero) as.integer(coalesce(.x, "0") != "0") else if_else(is.na(.x), NA_integer_, as.integer(.x != "0"))),
+           title_norm = norm_title(title))
+}
+
+# Batches Samuel has declared done -> final codes, blanks turned to 0. Run only on his word that the batches are
+# finished. Writes <sheet>_final.csv next to the sheet (merged with batches finalized earlier; the batches given
+# replace their earlier version) and uploads it to S3 inputs/validation_sheets/final/. Returns the sanity check: the
+# rows with no 1 at all, to read and confirm they are unclassifiable rather than skipped.
+finalize_validation_sheet <- function(filled_file, batches = NULL, upload = TRUE){
+  d <- read_validation_sheet(filled_file, batches, blank_to_zero = TRUE) |>
+    mutate(finalized = as.character(Sys.Date()))
+  out <- sub("\\.xlsx$", "_final.csv", filled_file)
+  if(file.exists(out)) d <- bind_rows(read_csv(out, col_types = cols(.default = "c")) |>
+                                        filter(!batch %in% d$batch) |>
+                                        mutate(across(all_of(annotation_categories), as.integer)), d)
+  d <- arrange(d, batch)
+  write_csv(d, out)
+  if(upload) initialize_s3()$put_object(Bucket = "scoavoux", Body = out,
+                                        Key = paste0(annotation_s3_folder, "/inputs/validation_sheets/final/", basename(out)))
+  message(basename(out), ": ", nrow(d), " titles, batches ", paste(unique(d$batch), collapse = ", "))
+  d |> filter(batch %in% (if(is.null(batches)) unique(d$batch) else batches), rowSums(pick(all_of(annotation_categories))) == 0) |>
+    select(batch, sample_ids, title, link, comment)
+}
+
+# Character-trigram Jaccard similarity between two sets of titles (sparse; rows = a, cols = b)
+trigram_similarity <- function(a, b){
+  grams <- function(x) purrr::map(paste0(" ", x, " "), ~ unique(substring(.x, 1:max(1, nchar(.x) - 2), 3:max(3, nchar(.x)))))
+  ga <- grams(a); gb <- grams(b); voc <- unique(c(unlist(ga), unlist(gb)))
+  inc <- function(g) Matrix::sparseMatrix(i = rep(seq_along(g), lengths(g)), j = match(unlist(g), voc), x = 1,
+                                          dims = c(length(g), length(voc)))
+  A <- inc(ga); B <- inc(gb)
+  inter <- as.matrix(Matrix::tcrossprod(A, B))
+  inter / (outer(lengths(ga), lengths(gb), "+") - inter)
+}
+
+# Strictness check of a filled sheet, before any model runs on it (notes/validation_plan.md, step 2).
+# Flags, one row per title x category:
+#   rule       the rules of R/annotation_decisions.R change the hand code (applied anyway at the gold build)
+#   explicit   the code contradicts an explicit-word rule (mood or top word coded 0): would be left out of scoring
+#   neighbour  the code differs from the majority code of at least 2 similar titles of the search gold (Jaccard >= sim)
+#   none       no category at all (unclassifiable)
+# Uses hand codes and titles only, never a model.
+check_validation_strictness <- function(filled_file, batches = NULL, search_file = "data/annotation/eval_search.csv", sim = 0.5, k = 5){
+  cats <- annotation_categories
+  d <- read_validation_sheet(filled_file, batches, blank_to_zero = TRUE) |> distinct(title_norm, .keep_all = TRUE)
+  no_corr <- tibble(title_norm = character(), category = character(), value = integer(), reason = character())
+  ruled <- apply_decisions(d, no_corr)
+  long <- function(x, v) x |> select(title_norm, all_of(cats)) |> pivot_longer(-title_norm, names_to = "category", values_to = v)
+  rule <- inner_join(long(d, "code"), long(ruled, "after"), by = c("title_norm", "category")) |>
+    filter(code != after) |> transmute(title_norm, category, flag = "rule", code, detail = paste("rule sets", after))
+  m <- contested_masks(ruled)
+  explicit <- bind_rows(tibble(title_norm = ruled$title_norm[m$mood], category = "mood"),
+                        tibble(title_norm = ruled$title_norm[m$top], category = "top")) |>
+    mutate(flag = "explicit", code = 0L, detail = "explicit mood/top word coded 0")
+  g <- read_csv(search_file, show_col_types = FALSE)
+  S <- trigram_similarity(d$title_norm, g$title_norm)
+  neigh <- purrr::map_dfr(seq_len(nrow(d)), function(i){
+    j <- head(order(-S[i, ]), k); j <- j[S[i, j] >= sim & g$title_norm[j] != d$title_norm[i]]
+    if(length(j) < 2) return(NULL)
+    purrr::map_dfr(cats, function(c){
+      v <- g[[c]][j]; v <- v[!is.na(v)]; if(length(v) < 2) return(NULL)
+      maj <- as.integer(mean(v) > .5)
+      if(is.na(ruled[[c]][i]) || mean(v) == .5 || ruled[[c]][i] == maj) return(NULL)
+      tibble(title_norm = d$title_norm[i], category = c, flag = "neighbour", code = ruled[[c]][i],
+             detail = paste0(sum(v == maj), "/", length(v), " similar coded ", maj, ": ",
+                             paste(g$title[j], collapse = " | ")))
+    })
+  })
+  none <- ruled |> filter(rowSums(pick(all_of(cats))) == 0) |>
+    transmute(title_norm, category = NA_character_, flag = "none", code = 0L, detail = "no category")
+  bind_rows(rule, explicit, neigh, none) |>
+    left_join(d |> select(title_norm, title, sample_ids, batch, comment), by = "title_norm") |>
+    select(batch, sample_ids, title, category, flag, code, detail, comment) |> arrange(batch, title, category)
+}
