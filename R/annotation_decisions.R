@@ -41,7 +41,7 @@ apply_decisions <- function(d, corrections){
   d$event <- set1(d$event, date, 1)
   # 7. occasion + year: event only, not a moment (unless a season or month is named)
   year <- str_detect(t, "(19|20)[0-9]{2}|\\b2k[0-9]{2}\\b"); season <- str_detect(t, paste0(period_word_rx, "|\\b", month_rx, "\\b"))
-  occasion <- str_detect(t, "no[e\u00eb]l|christmas|nouvel an|new year|r[\u00e9e]veillon|anniv|birthday|mariage|wedding|halloween|p[a\u00e2]ques|valentin|festival|hellfest|concert|bapt[e\u00ea]me|vacances")
+  occasion <- str_detect(t, "no[e\u00eb]l|christmas|nouvel an|new year|r[\u00e9e]veillon|(saint|st)[- ]?sylvestre|anniv|birthday|mariage|wedding|halloween|p[a\u00e2]ques|valentin|festival|hellfest|concert|bapt[e\u00ea]me|vacances")
   d$moment <- set1(d$moment, occasion & year & !season & d$event %in% 1, 0)
   # 8. place + year: a trip, so an event; a place alone: nothing, unless the codes say it is the music's origin (genre)
   place <- "(martinique|guadeloupe|gwada|r[\u00e9e]union|corse|gerardmer|bayonne|biarritz|st\\.? martin|saint martin|pau|nice|paris|marseille|lyon|rome|ibiza|barcelone|madrid|lisbonne|porto|londres|london|berlin|amsterdam|new york|bali|tha[i\u00ef]lande|japon|gr[e\u00e8]ce|italie|espagne|portugal|maroc|croatie|vend[\u00e9e]e|bretagne)"
@@ -106,6 +106,7 @@ apply_decisions <- function(d, corrections){
   d$mood <- set1(d$mood, str_detect(t, "\\bcool(?!\\p{L})") & !str_detect(t, "salut c.est cool") & !(d$artist %in% 1), 1)
   # 27. a year alone: up to 2006 a period, from 2007 a moment. Decades, and old music, are periods
   yr <- suppressWarnings(as.integer(str_match(t, "^\\P{L}*(?:ann[ée]e )?((?:19|20)[0-9]{2})\\P{L}*$")[, 2]))
+  yr[date] <- NA_integer_   # (2026-12-07) a full date ("01/02/2019") is not a year alone
   d$period <- set1(d$period, !is.na(yr) & yr <= 2006, 1); d$moment <- set1(d$moment, !is.na(yr) & yr <= 2006, 0)
   d$moment <- set1(d$moment, !is.na(yr) & yr >= 2007, 1); d$period <- set1(d$period, !is.na(yr) & yr >= 2007, 0)
   decade <- str_detect(t, "(?<![0-9])(19|20)?[0-9]0 ?'? ?s\\b|ann[ée]es [0-9]0\\b|\\b(sixties|seventies|eighties|nineties)\\b")
@@ -133,8 +134,8 @@ apply_decisions <- function(d, corrections){
   described <- d$top %in% 1 | d$period %in% 1 | str_detect(t, "(19|20)[0-9]{2} ?- ?(19|20)[0-9]{2}|[ée]lectri|electro")
   party_any <- party2 & !bare_party & !bare_party2 & !described & !(d$genre %in% 1) & !(d$mood %in% 1) & !other_ctx
   d$event <- set1(d$event, party_any, 1); d$context <- set1(d$context, party_any, 0)
-  # 32. a trip or stay with a year is an event and a moment; an event with a year that is no occasion or party is a trip
-  stay <- str_detect(t, "\\b(vacances?|voyages?|vac|croisi[èe]res?|cruise|stage|s[ée]jour|trip|club ?med|colo)\\b")
+  # 32. (2026-12-07: "trip hop" is no trip; Saint-Sylvestre is an occasion, rule 7) a trip or stay with a year is an event and a moment; an event with a year that is no occasion or party is a trip
+  stay <- str_detect(t, "\\b(vacances?|voyages?|vac|croisi[èe]res?|cruise|stage|s[ée]jour|trip(?! ?-?hop)|club ?med|colo)\\b")
   trip_year <- year & (trip | stay | (d$event %in% 1 & !occasion & !party2 & !date))
   d$moment <- set1(d$moment, trip_year, 1); d$event <- set1(d$event, trip_year & (trip | stay), 1)
   # 33. month/year in figures ("04/22") is a moment, not an event, even next to an activity
