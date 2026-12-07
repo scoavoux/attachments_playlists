@@ -37,13 +37,15 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                               genre_div, playlists_socdem,
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
                               sorting_numbers = NULL, playlist_types_numbers = NULL,
-                              liked_listening_numbers = NULL){
+                              liked_listening_numbers = NULL, sample_numbers = NULL){
   out <- list()
   add <- function(df, source) out[[length(out) + 1]] <<-
     mutate(df, name = as.character(name), value = as.numeric(value), description = as.character(description),
            source = source) %>% select(name, value, description, source)
 
-  # Descriptive statistics (respondents, playlists, titles, per-user counts)
+  # Analysis sample (control group, France rule; see make_sample_candidates())
+  if(!is.null(sample_numbers)) add(sample_numbers, "sample_numbers")
+  # Descriptive statistics (sample users, playlists, titles, per-user counts)
   add(desc_stats$res %>% transmute(name = paste0("desc_", slugify(Var)), value = Val, description = Var),
       "desc_stats$res")
   add(tibble(name = "desc_mean_labels_per_annotated_playlist", value = desc_stats$mean_labels,
@@ -104,32 +106,34 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                 description = "Max share of algorithmic plays at any rank before the like (likes after play 1)")),
     "context_around_like")
 
-  # Poisson vs negative binomial
-  mods <- readr::read_csv(poisson_negbin_files[1], show_col_types = FALSE)
-  coefs <- readr::read_csv(poisson_negbin_files[2], show_col_types = FALSE)
-  add(mods %>% pivot_longer(-outcome, names_to = "metric") %>%
-        transmute(name = str_glue("model_{outcome}_{metric}"), value,
-                  description = str_glue("Count model of {outcome}: {metric}")),
-      "tbl_poisson_negbin (output/poisson_vs_negbin_models.csv)")
-  add(coefs %>% select(outcome, term, est_poisson, p_poisson, est_negbin, p_negbin) %>%
-        pivot_longer(-c(outcome, term), names_to = "metric") %>%
-        transmute(name = str_glue("coef_{outcome}_{slugify(term)}_{metric}"), value,
-                  description = str_glue("Count model of {outcome}, term {term}: {metric}")),
-      "tbl_poisson_negbin (output/poisson_vs_negbin_coefficients.csv)")
-  vol <- coefs %>% filter(outcome == "n_playlists", term == "log(n_play_2023)")
-  add(tibble(name = c("derived_nplaylists_pct_per_10pct_volume_negbin", "derived_nplaylists_pct_per_10pct_volume_poisson"),
-             value = c(1.1^vol$est_negbin - 1, 1.1^vol$est_poisson - 1),
-             description = c("Number of playlists: % change for +10% plays (1.1^beta - 1), NB",
-                             "Number of playlists: % change for +10% plays (1.1^beta - 1), Poisson")),
-      "tbl_poisson_negbin (derived)")
-  add(tibble(name = c("models_n_coefficients", "models_n_sign_changes", "models_n_significance_changes",
-                      "models_n_sig_poisson_to_nonsig_negbin"),
-             value = c(nrow(coefs), sum(coefs$sign_change), sum(coefs$significance_change),
-                       sum(coefs$sig_poisson & !coefs$sig_negbin)),
-             description = c("Poisson vs NB: number of non-intercept coefficients compared",
-                             "Poisson vs NB: sign changes", "Poisson vs NB: significance changes (p < .05)",
-                             "Poisson vs NB: significant under Poisson, not under NB")),
-      "tbl_poisson_negbin")
+  # Poisson vs negative binomial (respondents sample only: models with survey covariates)
+  if(!is.null(poisson_negbin_files)){
+    mods <- readr::read_csv(poisson_negbin_files[1], show_col_types = FALSE)
+    coefs <- readr::read_csv(poisson_negbin_files[2], show_col_types = FALSE)
+    add(mods %>% pivot_longer(-outcome, names_to = "metric") %>%
+          transmute(name = str_glue("model_{outcome}_{metric}"), value,
+                    description = str_glue("Count model of {outcome}: {metric}")),
+        "tbl_poisson_negbin (output/poisson_vs_negbin_models.csv)")
+    add(coefs %>% select(outcome, term, est_poisson, p_poisson, est_negbin, p_negbin) %>%
+          pivot_longer(-c(outcome, term), names_to = "metric") %>%
+          transmute(name = str_glue("coef_{outcome}_{slugify(term)}_{metric}"), value,
+                    description = str_glue("Count model of {outcome}, term {term}: {metric}")),
+        "tbl_poisson_negbin (output/poisson_vs_negbin_coefficients.csv)")
+    vol <- coefs %>% filter(outcome == "n_playlists", term == "log(n_play_2023)")
+    add(tibble(name = c("derived_nplaylists_pct_per_10pct_volume_negbin", "derived_nplaylists_pct_per_10pct_volume_poisson"),
+               value = c(1.1^vol$est_negbin - 1, 1.1^vol$est_poisson - 1),
+               description = c("Number of playlists: % change for +10% plays (1.1^beta - 1), NB",
+                               "Number of playlists: % change for +10% plays (1.1^beta - 1), Poisson")),
+        "tbl_poisson_negbin (derived)")
+    add(tibble(name = c("models_n_coefficients", "models_n_sign_changes", "models_n_significance_changes",
+                        "models_n_sig_poisson_to_nonsig_negbin"),
+               value = c(nrow(coefs), sum(coefs$sign_change), sum(coefs$significance_change),
+                         sum(coefs$sig_poisson & !coefs$sig_negbin)),
+               description = c("Poisson vs NB: number of non-intercept coefficients compared",
+                               "Poisson vs NB: sign changes", "Poisson vs NB: significance changes (p < .05)",
+                               "Poisson vs NB: significant under Poisson, not under NB")),
+        "tbl_poisson_negbin")
+  }
 
   # Classifier quality: the annotation strategies (R/annotation_strategies.R) on
   # the hand-coded titles of annotation_eval_set, rules applied. The main strategy
@@ -195,8 +199,8 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                   description = str_glue("OLS of {outcome} on type (ref. genre) + log(n_tracks), single-label playlists, genre definition {genre_def}: {term}, {metric}")),
       "genre_div$models (output/genre_diversity_by_type_models.csv)")
 
-  # Who makes playlists
-  add(playlists_socdem %>%
+  # Who makes playlists (respondents sample only)
+  if(!is.null(playlists_socdem)) add(playlists_socdem %>%
         transmute(name = str_glue("socdem_{slugify(variable)}_{ifelse(is.na(group), slugify(coalesce(term, '')), slugify(group))}_{statistic}"),
                   value, description = str_glue("{variable} {coalesce(group, term, '')}: {statistic}")),
       "playlists_socdem")

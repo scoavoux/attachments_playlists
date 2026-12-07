@@ -1,6 +1,14 @@
 library(targets)
 library(tarchetypes)
 
+# Analysis sample (R/make_data.R, make_sample_candidates()). Decision
+# 2026-11-30: "control" = control group (random sample of Deezer users), kept if
+# >= min_share_fr of their plays are from France. "respondents" = the previous
+# sample (survey respondents, complete, country FR), with the
+# socio-demographic targets (SES analyses dropped from the paper for now).
+sample_params <- list(sample = "control", min_share_fr = 0.9)
+use_survey    <- sample_params$sample == "respondents"
+
 tar_option_set(
   packages = c("paws", "tidyverse", "arrow", "DBI", "duckdb"),
   repository = "aws",
@@ -10,12 +18,17 @@ tar_option_set(
     aws = tar_resources_aws(
       endpoint = Sys.getenv("S3_ENDPOINT"),
       bucket = "scoavoux",
-      prefix = "attachments_playlists"
+      # One targets store per analysis sample: the control-group run does not
+      # overwrite the respondents' targets (kept for the later respondent run).
+      # Local _targets/, data/temp/ and output/ are shared: rebuild them when
+      # switching sample.
+      prefix = if(sample_params$sample == "control") "attachments_playlists_control" else "attachments_playlists"
     )
   )
 )
 
 tar_source("R")
+
 
 # Parameters ------
 # Right-censoring at the end of the observation window (replays after a like,
@@ -189,11 +202,65 @@ sorting_params <- list(
 # exists (unknown). Then uncomment the target regimes_interview_check.
 interviewee_map_file <- NULL
 dir.create("output", showWarnings = FALSE)
+
+# Socio-demographic targets: survey variables, so respondents sample only.
+socdem_targets <- if(use_survey) list(
+  tar_target(gg_nopl_socdem_ridge,  plot_noplaylists_socdem(users_playlists),
+                                    repository = "local", format = "file"),
+  tar_target(gg_nopl_socdem_boxpl,  plot_noplaylists_socdem(users_playlists, .type = "boxplot"),
+                                    repository = "local", format = "file"),
+  tar_target(gg_nopl_poisson,       plot_noplaylists_poisson(users_playlists),
+                                    repository = "local", format = "file"),
+  tar_target(gg_nopl_negbin,        plot_noplaylists_poisson(users_playlists, family = "negbin"),
+                                    repository = "local", format = "file"),
+  tar_target(gg_pl_ann_socdem,      plot_pl_annotations_bysocdem(users_playlists),
+                                    repository = "local", format = "file"),
+  tar_target(gg_typepl_poisson,     plot_typeplaylists_poisson(users_playlists),
+                                    repository = "local", format = "file"),
+  tar_target(gg_typepl_negbin,      plot_typeplaylists_poisson(users_playlists, family = "negbin"),
+                                    repository = "local", format = "file"),
+  tar_target(tbl_poisson_negbin,    compare_poisson_negbin(users_playlists),
+                                    repository = "local", format = "file"),
+  tar_target(playlists_socdem,      summarise_playlists_by_socdem(users_playlists)),
+  tar_target(gg_regimes_socdem,     plot_regimes_bysocdem(regimes_summary),
+                                    repository = "local", format = "file")
+) else list()
+
+# Every number quoted in the papers/slides (notes/numbers_provenance.md). Built
+# with bquote so that the socio-demographic inputs are dependencies only in the
+# respondents sample.
+misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
+  desc_stats = desc_stats,
+  ltfs_summary_file = ltfs_summary,
+  ltfs_censoring = ltfs_censoring,
+  streams_overview = streams_overview,
+  context_around_like = context_around_like,
+  poisson_negbin_files = .(if(use_survey) quote(tbl_poisson_negbin) else NULL),
+  annotation_strategy_scores = annotation_strategy_scores,
+  annotation_eval_set = annotation_eval_set,
+  annotation_intercoder = annotation_intercoder,
+  groundtruth_summary = groundtruth_summary,
+  editorial_shares = editorial_shares,
+  editorial_accounts = editorial_accounts,
+  editorial_misc = editorial_misc,
+  genre_div = genre_div,
+  playlists_socdem = .(if(use_survey) quote(playlists_socdem) else NULL),
+  like_dynamics_numbers = like_dynamics_numbers,
+  liked_listening_numbers = liked_listening_numbers,
+  regimes_numbers = regimes_numbers,
+  sorting_numbers = sorting_numbers,
+  playlist_types_numbers = playlist_types_numbers,
+  sample_numbers = sample_numbers)))
 dir.create("data/temp", recursive = TRUE, showWarnings = FALSE)
 
 list(
   # User data ------
-  tar_target(users,                make_survey_data()),
+  tar_target(survey,               make_survey_data()),
+  # Control group members, their share of plays from France (streams_short
+  # part- files, the same files as volume_play) and whether they are kept
+  tar_target(sample_candidates,    make_sample_candidates(volume_play_files$Key, sample_params)),
+  tar_target(users,                make_sample_users(survey, sample_candidates, sample_params)),
+  tar_target(sample_numbers,       summarise_sample(sample_candidates, users, sample_params)),
   # ISEI: frozen snapshot (make_isei_data() needs an interactive Google login).
   # Re-read every run (cheap); downstream only reruns if the snapshot changed.
   tar_target(isei,                 read_isei_snapshot(), cue = tar_cue(mode = "always")),
@@ -218,7 +285,7 @@ list(
 
   ## Streaming data ------
   tar_target(streaming_data_files, list_streaming_data_files(), format = "rds"),
-  # One DuckDB pass over the 19 files on S3 -> local parquet (respondents only)
+  # One DuckDB pass over the 19 files on S3 -> local parquet (sample users only)
   tar_target(streams_users_file,   make_streams_users_file(streaming_data_files, users),
              format = "file", repository = "local"),
 
@@ -266,27 +333,11 @@ list(
   tar_target(users_playlists,       make_users_playlists_data(users, playlists, isei, volume_play)),
   tar_target(gg_noplaylists,        plot_noplaylists(users_playlists),
                                     repository = "local", format = "file"),
-  tar_target(gg_nopl_socdem_ridge,  plot_noplaylists_socdem(users_playlists),
-                                    repository = "local", format = "file"),
-  tar_target(gg_nopl_socdem_boxpl,  plot_noplaylists_socdem(users_playlists, .type = "boxplot"),
-                                    repository = "local", format = "file"),
-  tar_target(gg_nopl_poisson,       plot_noplaylists_poisson(users_playlists),
-                                    repository = "local", format = "file"),
-  tar_target(gg_nopl_negbin,        plot_noplaylists_poisson(users_playlists, family = "negbin"),
-                                    repository = "local", format = "file"),
 
   # Playlists cat ------
   tar_target(gg_pl_annotations,     plot_pl_annotations(users_playlists),
                                     repository = "local", format = "file"),
-  tar_target(gg_pl_ann_socdem,      plot_pl_annotations_bysocdem(users_playlists),
-                                    repository = "local", format = "file"),
-  tar_target(gg_typepl_poisson,     plot_typeplaylists_poisson(users_playlists),
-                                    repository = "local", format = "file"),
-  tar_target(gg_typepl_negbin,      plot_typeplaylists_poisson(users_playlists, family = "negbin"),
-                                    repository = "local", format = "file"),
-  tar_target(tbl_poisson_negbin,    compare_poisson_negbin(users_playlists),
-                                    repository = "local", format = "file"),
-  tar_target(playlists_socdem,      summarise_playlists_by_socdem(users_playlists)),
+  # Socio-demographic targets: see socdem_targets (respondents sample only)
 
   # Classifier quality (R/classifier_diagnostics.R) ------
   tar_target(gold_files,            purrr::map_chr(gold_sets, function(g)
@@ -490,8 +541,6 @@ list(
                                     repository = "local", format = "file"),
   tar_target(gg_regimes_shares,     plot_regimes_shares(user_regimes, regime_params),
                                     repository = "local", format = "file"),
-  tar_target(gg_regimes_socdem,     plot_regimes_bysocdem(regimes_summary),
-                                    repository = "local", format = "file"),
   tar_target(regimes_numbers,       misc_regimes(regimes_summary, user_regimes, regime_params),
                                     repository = "local"),
   # Validation hook (needs interviewee_map_file, see above):
@@ -518,28 +567,9 @@ list(
   tar_target(sorting_numbers,       misc_sorting(sorting_summary, sorting_params), repository = "local"),
 
   # Every number quoted in the papers/slides (notes/numbers_provenance.md) ------
-  tar_target(misc_numbers,          make_misc_numbers(
-                                      desc_stats = desc_stats,
-                                      ltfs_summary_file = ltfs_summary,
-                                      ltfs_censoring = ltfs_censoring,
-                                      streams_overview = streams_overview,
-                                      context_around_like = context_around_like,
-                                      poisson_negbin_files = tbl_poisson_negbin,
-                                      annotation_strategy_scores = annotation_strategy_scores,
-                                      annotation_eval_set = annotation_eval_set,
-                                      annotation_intercoder = annotation_intercoder,
-                                      groundtruth_summary = groundtruth_summary,
-                                      editorial_shares = editorial_shares,
-                                      editorial_accounts = editorial_accounts,
-                                      editorial_misc = editorial_misc,
-                                      genre_div = genre_div,
-                                      playlists_socdem = playlists_socdem,
-                                      like_dynamics_numbers = like_dynamics_numbers,
-                                      liked_listening_numbers = liked_listening_numbers,
-                                      regimes_numbers = regimes_numbers,
-                                      sorting_numbers = sorting_numbers,
-                                      playlist_types_numbers = playlist_types_numbers)),
+  misc_numbers_target,
   tar_target(misc_numbers_csv,      write_misc_numbers(misc_numbers),
-                                    repository = "local", format = "file")
+                                    repository = "local", format = "file"),
+  socdem_targets
 
 )

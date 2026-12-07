@@ -1,5 +1,18 @@
 make_users_playlists_data <- function(users, playlists, isei, volume_play){
-  d <- users %>% 
+  # Control-group sample (no survey variables): the socio-demographic columns
+  # exist but are all NA, so downstream summaries by group come out empty.
+  if(!"E_gender" %in% names(users)){
+    d <- users %>%
+      select(hashed_id) %>%
+      mutate(gender = factor(NA, levels = c("Men", "Women")),
+             degree = factor(NA, levels = c("No high school", "High school", "College", "Graduate")),
+             age = NA_real_,
+             age_cat = factor(NA, levels = c("24-", "25-34", "35-44", "45-54", "55+")),
+             isei = NA_real_,
+             isei_quartile = factor(NA, levels = paste0("Q", 1:4)))
+    return(add_playlist_counts(d, playlists, volume_play))
+  }
+  d <- users %>%
     select(hashed_id, E_gender, E_birth_year, E_diploma) %>% 
     left_join(isei) %>% 
     mutate(gender = factor(E_gender, 
@@ -30,7 +43,12 @@ make_users_playlists_data <- function(users, playlists, isei, volume_play){
            isei_quartile = cut(isei, 
                                breaks = c(0, quantile(isei, seq(.25, .75, .25), na.rm=TRUE), 100),
                                labels = paste0("Q", 1:4)))
-  
+  add_playlist_counts(d, playlists, volume_play)
+}
+
+# Number of personal playlists and of playlists per annotated label, per user,
+# plus play volume (n_play_2023).
+add_playlist_counts <- function(d, playlists, volume_play){
   playlists <- filter_personal_playlists(playlists)
   np <-  count(playlists, hashed_id, name = "n_playlists")
   ap <- playlists %>% 

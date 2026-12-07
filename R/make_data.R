@@ -14,6 +14,73 @@ make_survey_data <- function(){
 }
 
 
+# Analysis sample ------
+# Decision 2026-11-30 (Samuel + JSB): streams and playlists are analysed on the
+# CONTROL group (users randomly sampled among Deezer users, flag
+# is_in_control_group in the group file), not on the survey respondents
+# (self-selected into the survey). Control users who are also respondents are
+# KEPT (random sample), whatever pay_offer. "Located in France" = share of
+# plays with country = 'FR' >= params$min_share_fr in the streams_short part-
+# files (calibration 2026-11-30, scripts/control_group_audit.R: 99.6% of
+# respondents with survey country FR have >= 90% of FR plays).
+# params$sample = "respondents" gives back the previous sample (survey,
+# complete, country FR) and its socio-demographic analyses.
+group_key <- "records_w3/survey/RECORDS_hashed_user_group.parquet"
+
+# One row per control-group member: is_respondent, pay_offer, number of
+# listened plays and share of them from France in `country_files` (NA if the
+# user has no play there). `kept` = in the analysis sample.
+make_sample_candidates <- function(country_files, params){
+  con <- duck_connect()
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  sql <- sprintf("
+    WITH ctl AS (
+      SELECT hashed_id, is_respondent, pay_offer
+      FROM read_parquet('%s') WHERE is_in_control_group),
+    fr AS (
+      SELECT hashed_id, count(*) AS n_plays_country,
+             avg(CASE WHEN country = 'FR' THEN 1.0 ELSE 0.0 END) AS share_fr
+      FROM read_parquet(%s)
+      WHERE is_listened = 1 AND hashed_id IN (SELECT hashed_id FROM ctl)
+      GROUP BY hashed_id)
+    SELECT ctl.*, CAST(fr.n_plays_country AS INTEGER) AS n_plays_country, fr.share_fr
+    FROM ctl LEFT JOIN fr USING (hashed_id)", s3_uri(group_key), sql_file_list(country_files))
+  tibble::as_tibble(DBI::dbGetQuery(con, sql)) %>%
+    mutate(kept = !is.na(share_fr) & share_fr >= params$min_share_fr)
+}
+
+# The analysis sample (target `users`). For "control": one row per kept user
+# (hashed_id, is_respondent, pay_offer, share_fr), no survey variables. For
+# "respondents": the survey data as before.
+make_sample_users <- function(survey, sample_candidates, params){
+  if(params$sample == "respondents") return(survey)
+  stopifnot(params$sample == "control")
+  sample_candidates %>% filter(kept) %>% select(-kept)
+}
+
+# Sample flow, for misc_numbers.
+summarise_sample <- function(sample_candidates, users, params){
+  if(params$sample == "respondents")
+    return(tibble(name = "sample_n_users", value = nrow(users),
+                  description = "Users in the analysis sample (survey respondents, complete, country FR)"))
+  sc <- sample_candidates
+  tibble(name = c("sample_n_control", "sample_n_control_respondents", "sample_n_control_no_plays",
+                  "sample_n_control_below_fr_threshold", "sample_n_users", "sample_share_kept",
+                  "sample_min_share_fr", "sample_n_users_pay_offer", "sample_n_users_respondents"),
+         value = c(nrow(sc), sum(sc$is_respondent), sum(is.na(sc$share_fr)),
+                   sum(!is.na(sc$share_fr) & !sc$kept), nrow(users), nrow(users) / nrow(sc),
+                   params$min_share_fr, sum(users$pay_offer), sum(users$is_respondent)),
+         description = c("Control group members (group file)",
+                         "Control group members who are also survey respondents",
+                         "Control group members with no listened play in the country files",
+                         str_glue("Control group members with < {params$min_share_fr} of plays from France"),
+                         "Users in the analysis sample (control group, located in France)",
+                         "Share of control group members kept",
+                         "Threshold: minimum share of plays from France",
+                         "Users in the sample with pay_offer = TRUE",
+                         "Users in the sample who are also survey respondents"))
+}
+
 # Number of song plays per user in the "short" (2023) stream files.
 # DuckDB reads only the 3 needed columns straight from S3 and aggregates there.
 # Note: the previous arrow::open_dataset() version read the whole
@@ -298,7 +365,7 @@ make_isei_data <- function(survey_raw){
 
 # Playlist data ------
 # DuckDB reads the parquet straight from S3 (only the needed columns) and keeps
-# survey respondents. The old version used exists(filename), which tests for an
+# sample users (`users`). The old version used exists(filename), which tests for an
 # R object, not a file, so it re-downloaded the 285 MB file on every run.
 playlists_key <- "records_w3/playlists_data/RECORDS_hashed_user_playlists.parquet"
 
@@ -371,7 +438,7 @@ list_streaming_data_files <- function(){
 }
 
 # DuckDB reads the 19 stream files straight from S3: column projection +
-# filters (survey respondents, is_listened = 1, songs only, year > 2017) are
+# filters (sample users, is_listened = 1, songs only, year > 2017) are
 # pushed into the scan, and the result is written to a local directory of
 # parquet files (one per source file, ~1.3 GB in total) that the
 # like-at-first-sight queries read. Replaces the 19 `streaming_data` branches,
