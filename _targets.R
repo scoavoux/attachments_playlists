@@ -71,7 +71,7 @@ annotation_validation_seed  <- 20261206
 # minutes, embeddings paid; bert: GPU), uploaded, then fetched. "fixed"
 # predictions are only fetched. id = file name, and the name the script writes.
 annotation_compute  <- c(llm = FALSE, baseline = FALSE, bert = FALSE)
-annotation_eval_set <- "search"
+annotation_eval_set <- "search"   # or "validation_personal", "validation_pilot", "validation_others"
 annotation_strategies <- tibble::tribble(
   ~id,                            ~label,                                              ~family,            ~kind,      ~args,
   "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",    "llm",      "run_knn.py --model mistralai/mistral-large-4-0 --prompt playlist_annotation/prompts/joint/v9.txt --batch 50 --effort low --artists --knn 10",
@@ -88,7 +88,7 @@ annotation_strategies <- tibble::tribble(
 annotation_prediction_mapped <- tar_map(
   values = dplyr::select(annotation_strategies, id, kind, args, compute, deps, target),
   names = target, unlist = FALSE,
-  tar_target(annotation_pred, annotation_prediction(id, kind, args, annotation_eval_set, compute, annotation_eval_files, deps),
+  tar_target(annotation_pred, annotation_prediction(id, kind, args, annotation_eval_set, compute, c(annotation_eval_files, annotation_validation_eval_files), deps),
              format = "file", repository = "local")
 )
 annotation_prediction_targets <- list(
@@ -324,6 +324,16 @@ list(
                                     format = "file", repository = "local"),
   tar_target(annotation_validation_sheets, write_annotation_validation_sheets(annotation_validation_sample),
                                     format = "file", repository = "local"),
+  # validation eval sets (data/annotation/eval_validation_<sheet>.csv) from the finalized codes on S3 (checked at
+  # every run: a newly finalized batch updates them); tracklist artists frozen on S3
+  tar_target(annotation_validation_tracks, fetch_validation_tracks(annotation_validation_sample),
+                                    format = "file", repository = "local"),
+  tar_target(annotation_validation_final, fetch_validation_final(c("personal", "pilot", "others")),
+                                    format = "file", repository = "local", cue = tar_cue("always")),
+  tar_target(annotation_validation_eval_files, purrr::map_chr(seq_along(annotation_validation_final), function(i)
+                                      write_validation_eval_set(annotation_validation_final[i], annotation_validation_tracks,
+                                                                annotation_validation_sample, names(annotation_validation_final)[i])),
+                                    format = "file", repository = "local"),
   # data/annotation/eval_<set>.csv, one per set of the split (never open eval_check.csv)
   tar_target(annotation_eval_files, write_annotation_eval_sets(annotation_dev_set,
                                       annotation_input_files[names(annotation_input_keys) == "split"],
@@ -339,7 +349,7 @@ list(
   tar_target(annotation_py_fixed,   "none", format = "rds"),   # fixed predictions run no script
   annotation_prediction_targets,
   tar_target(annotation_strategy_scores, score_annotation_strategies(
-                                      annotation_eval_files[basename(annotation_eval_files) == paste0("eval_", annotation_eval_set, ".csv")],
+                                      { f <- c(annotation_eval_files, annotation_validation_eval_files); f[basename(f) == paste0("eval_", annotation_eval_set, ".csv")] },
                                       annotation_strategy_files, annotation_strategies)),
   tar_target(gg_annotation_strategies, plot_annotation_strategies(annotation_strategy_scores, annotation_eval_set),
                                     repository = "local", format = "file"),

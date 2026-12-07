@@ -212,3 +212,76 @@ check_validation_strictness <- function(filled_file, batches = NULL, search_file
     left_join(d |> select(title_norm, title, sample_ids, batch, comment), by = "title_norm") |>
     select(batch, sample_ids, title, category, flag, code, detail, comment) |> arrange(batch, title, category)
 }
+
+# Tracklist artists of the personal validation playlists (the prompt shows each playlist's 5 most frequent
+# artists, as for round 1): playlist_id, pos (track order), artist (main artist name, "" when unknown). Read once
+# with DuckDB from the playlists parquet and the song and artist item tables, then frozen on S3 (key). Friends' and
+# editorial playlists are not in the playlists parquet: no artists for them yet.
+fetch_validation_tracks <- function(sample_file, key = paste0(annotation_s3_folder, "/inputs/validation_tracks.csv"),
+                                    dest = "data/annotation/validation/validation_tracks.csv",
+                                    sources = genre_sources, memory_limit = "1500MB", threads = 2L){
+  if(nrow(list_s3_objects(key)) > 0) return(fetch_s3_file(key, dest))
+  ids <- read_csv(sample_file, col_types = cols(.default = "c")) |> filter(stratum == "personal") |>
+    distinct(playlist_id = as.numeric(playlist_id))
+  con <- duck_connect(memory_limit = memory_limit, threads = threads)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  duckdb::duckdb_register(con, "ids", ids)
+  q <- sprintf("
+    WITH pt AS (
+      SELECT p.playlist_id, u.pos, u.song_id FROM read_parquet('%s') p
+      SEMI JOIN ids ON p.playlist_id = ids.playlist_id,
+      LATERAL (SELECT generate_subscripts(p.tracks.list, 1) AS pos, unnest(p.tracks.list).element AS song_id) u),
+    sn AS (SELECT song_id, any_value(artist_id) AS artist_id FROM read_parquet('%s') WHERE song_id IN (SELECT song_id FROM pt) GROUP BY song_id),
+    so AS (SELECT CAST(song_id AS BIGINT) AS song_id, any_value(CAST(artist_id AS BIGINT)) AS artist_id FROM read_parquet('%s')
+           WHERE TRY_CAST(song_id AS BIGINT) IN (SELECT song_id FROM pt) GROUP BY 1),
+    ar AS (SELECT artist_id, any_value(name) AS name FROM read_parquet('%s') GROUP BY artist_id)
+    SELECT pt.playlist_id, pt.pos, coalesce(ar.name, '') AS artist
+    FROM pt LEFT JOIN sn USING (song_id) LEFT JOIN so ON pt.song_id = so.song_id
+    LEFT JOIN ar ON ar.artist_id = coalesce(sn.artist_id, so.artist_id)
+    ORDER BY pt.playlist_id, pt.pos",
+    s3_uri(playlists_key), s3_uri(sources$songs_new), s3_uri(sources$songs_old), s3_uri(sources$artists_items))
+  tr <- DBI::dbGetQuery(con, q) |> mutate(playlist_id = format(playlist_id, scientific = FALSE, trim = TRUE))
+  dir.create(dirname(dest), showWarnings = FALSE, recursive = TRUE)
+  write_csv(tr, dest)
+  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
+  dest
+}
+
+# Validation eval set of one sheet (eval_validation_<sheet>.csv, the format of eval_search.csv): the finalized
+# titles of <sheet>_final.csv, rules of R/annotation_decisions.R applied (no single-title corrections) and codes
+# contradicting the explicit-word rules left out (NA), as in the gold; artists = the 5 most frequent artists of the
+# title's first sample playlist ("[]" when unknown); source = sheet; id = rank of title_norm in code-point order.
+write_validation_eval_set <- function(final_file, tracks_file, sample_file, sheet, dir = "data/annotation"){
+  tr <- read_csv(tracks_file, col_types = "cic")
+  smp <- read_csv(sample_file, col_types = cols(.default = "c"))
+  top5 <- function(a){
+    a <- a[!is.na(a) & a != ""]; if(!length(a)) return("[]")
+    n <- table(factor(a, levels = unique(a)))
+    a <- names(n)[order(-as.integer(n), seq_along(n), method = "radix")][seq_len(min(5, length(n)))]
+    paste0("[", paste(vapply(a, function(x) as.character(jsonlite::toJSON(x, auto_unbox = TRUE)), ""), collapse = ", "), "]")
+  }
+  art <- tr |> arrange(playlist_id, pos) |> group_by(playlist_id) |> summarise(artists = top5(artist), .groups = "drop")
+  no_corr <- tibble(title_norm = character(), category = character(), value = integer(), reason = character())
+  d <- read_csv(final_file, col_types = cols(.default = "c")) |>
+    mutate(across(all_of(annotation_categories), as.integer), title = str_trim(title), title_norm = norm_title(title)) |>
+    distinct(title_norm, .keep_all = TRUE) |>
+    apply_decisions(no_corr) |> set_contested() |>
+    mutate(sample_id = str_extract(sample_ids, "^\\S+")) |>
+    left_join(smp |> select(sample_id, playlist_id), by = "sample_id") |>
+    left_join(art, by = "playlist_id") |>
+    mutate(artists = coalesce(artists, "[]"), source = sheet)
+  d <- d[order(d$title_norm, method = "radix"), ] |> mutate(id = row_number()) |>
+    select(id, title, title_norm, source, artists, all_of(annotation_categories))
+  f <- file.path(dir, paste0("eval_validation_", sheet, ".csv"))
+  write_csv(d, f, na = "")
+  f
+}
+
+# Finalized codes of the given sheets, fetched from S3 (inputs/validation_sheets/final/, written by
+# finalize_validation_sheet()); named by sheet. Missing sheets (not finalized yet) are skipped.
+fetch_validation_final <- function(sheets, coder = "coder1", dest = "data/annotation/inputs/validation_final"){
+  keys <- paste0(annotation_s3_folder, "/inputs/validation_sheets/final/validation_", sheets, "_", coder, "_final.csv")
+  ok <- vapply(keys, function(k) nrow(list_s3_objects(k)) > 0, TRUE)
+  f <- vapply(keys[ok], function(k) fetch_s3_file(k, file.path(dest, basename(k))), "")
+  setNames(unname(f), sheets[ok])
+}
