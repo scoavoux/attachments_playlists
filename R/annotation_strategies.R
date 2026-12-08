@@ -82,7 +82,9 @@ read_annotation_predictions <- function(file){
     filter(!is.na(category))
 }
 
-# One row per strategy and category (plus "Mean" and "Lowest"): F1, 95% interval, titles.
+# One row per strategy and category (plus "Mean" and "Lowest"): F1, 95% interval, titles; for the 9 categories,
+# the balance (predicted / true prevalence, ratio) with its interval; and the paired difference in F1 between the
+# main strategy (family "Main strategy") and this one (diff, same bootstrap draws: the go/no-go criterion 3 on "Mean").
 score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1000, seed = 1){
   # a format = "file" target drops names: find the files by their name
   pick <- function(name){ f <- files[basename(files) == name]
@@ -95,7 +97,8 @@ score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1
   # bootstrap weights: how many times each title is drawn, same draws for every strategy
   W <- rmultinom(n_boot, length(ids), rep(1, length(ids)))      # titles x draws
   f1 <- function(tp, fp, fn) ifelse(2 * tp + fp + fn > 0, 2 * tp / (2 * tp + fp + fn), NA_real_)
-  purrr::imap_dfr(preds, function(p, s){
+  q <- function(b, p) unname(quantile(b, p, na.rm = TRUE))
+  res <- purrr::imap(preds, function(p, s){
     d <- gold |> filter(id %in% ids) |>
       left_join(p, by = c("id", "category")) |>
       mutate(pred = coalesce(pred, 0L))
@@ -105,22 +108,39 @@ score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1
       tp <- coalesce(as.numeric(x$code == 1 & x$pred == 1), 0)
       fp <- coalesce(as.numeric(x$code == 0 & x$pred == 1), 0)
       fn <- coalesce(as.numeric(x$code == 1 & x$pred == 0), 0)
+      # balance on the titles with a code: predicted positives / true positives
+      pp <- coalesce(as.numeric(!is.na(x$code) & x$pred == 1), 0); tt <- coalesce(as.numeric(x$code == 1), 0)
       list(est = f1(sum(tp), sum(fp), sum(fn)),
            boot = f1(colSums(W * tp), colSums(W * fp), colSums(W * fn)),
+           ratio = sum(pp) / sum(tt), ratio_boot = colSums(W * pp) / colSums(W * tt),
            n = sum(!is.na(x$code)))
     }) |> setNames(annotation_categories)
     B <- sapply(by_cat, `[[`, "boot")                          # draws x categories
     est <- sapply(by_cat, `[[`, "est")
-    summ <- function(e, b) tibble(f1 = e, lo = quantile(b, .025, na.rm = TRUE), hi = quantile(b, .975, na.rm = TRUE))
-    bind_rows(
-      purrr::imap_dfr(by_cat, ~ summ(.x$est, .x$boot) |> mutate(category = .y, n_coded = .x$n)),
-      summ(mean(est, na.rm = TRUE), rowMeans(B, na.rm = TRUE)) |> mutate(category = "Mean", n_coded = length(ids)),
-      summ(min(est, na.rm = TRUE), apply(B, 1, min, na.rm = TRUE)) |>
-        mutate(category = paste0("Lowest (", names(est)[which.min(est)], ")"), n_coded = length(ids))
-    ) |> mutate(id = s, n_titles = length(ids))
+    list(by_cat = by_cat, est = est,
+         boot = cbind(B, Mean = rowMeans(B, na.rm = TRUE), Lowest = apply(B, 1, min, na.rm = TRUE)))
+  })
+  main <- strategies$id[strategies$family == "Main strategy"][1]
+  purrr::imap_dfr(res, function(r, s){
+    lowest <- paste0("Lowest (", names(r$est)[which.min(r$est)], ")")
+    out <- bind_rows(
+      purrr::imap_dfr(r$by_cat, ~ tibble(category = .y, f1 = .x$est, lo = q(.x$boot, .025), hi = q(.x$boot, .975),
+                                         ratio = .x$ratio, ratio_lo = q(.x$ratio_boot, .025), ratio_hi = q(.x$ratio_boot, .975),
+                                         n_coded = .x$n)),
+      tibble(category = c("Mean", lowest), f1 = c(mean(r$est, na.rm = TRUE), min(r$est, na.rm = TRUE)),
+             lo = NA_real_, hi = NA_real_, n_coded = length(ids)))
+    out$lo[out$category == "Mean"] <- q(r$boot[, "Mean"], .025); out$hi[out$category == "Mean"] <- q(r$boot[, "Mean"], .975)
+    out$lo[out$category == lowest] <- q(r$boot[, "Lowest"], .025); out$hi[out$category == lowest] <- q(r$boot[, "Lowest"], .975)
+    # paired difference main - this strategy (0 for the main strategy itself; none for "Lowest")
+    col <- c(annotation_categories, "Mean")
+    dd <- res[[main]]$boot[, col, drop = FALSE] - r$boot[, col, drop = FALSE]
+    de <- c(res[[main]]$est, Mean = mean(res[[main]]$est, na.rm = TRUE)) - c(r$est, Mean = mean(r$est, na.rm = TRUE))
+    out |> left_join(tibble(category = col, diff = unname(de[col]), diff_lo = apply(dd, 2, q, .025), diff_hi = apply(dd, 2, q, .975)),
+                     by = "category") |>
+      mutate(id = s, n_titles = length(ids))
   }) |>
     left_join(strategies, by = "id") |>
-    select(id, label, family, category, f1, lo, hi, n_coded, n_titles)
+    select(id, label, family, category, f1, lo, hi, ratio, ratio_lo, ratio_hi, diff, diff_lo, diff_hi, n_coded, n_titles)
 }
 
 plot_annotation_strategies <- function(scores, eval_set,

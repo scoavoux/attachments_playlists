@@ -143,10 +143,15 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
     mutate(cat = if_else(str_detect(category, "^Lowest"), "lowest", slugify(category)))
   asc <- bind_rows(asc %>% mutate(slug = slugify(id)),
                    asc %>% filter(family == "Main strategy") %>% mutate(slug = "main"))
-  add(asc %>% pivot_longer(c(f1, lo, hi, n_coded), names_to = "metric") %>%
+  m_lab <- c(f1 = "F1", lo = "F1 95% interval, low", hi = "F1 95% interval, high", n_coded = "titles coded",
+             ratio = "predicted / true prevalence", ratio_lo = "predicted / true prevalence, 95% interval, low",
+             ratio_hi = "predicted / true prevalence, 95% interval, high",
+             diff = "F1 of the main strategy minus this one (paired)", diff_lo = "paired F1 difference, 95% interval, low",
+             diff_hi = "paired F1 difference, 95% interval, high")
+  add(asc %>% pivot_longer(any_of(names(m_lab)), names_to = "metric") %>% filter(!is.na(value)) %>%
         transmute(name = str_glue("annotation_{slug}_{cat}_{metric}"), value,
                   description = str_glue("Annotation strategy {label} ({id}), {annotation_eval_set} set, ",
-                                         "{category}: {c(f1 = 'F1', lo = 'F1 95% interval, low', hi = 'F1 95% interval, high', n_coded = 'titles coded')[metric]}")),
+                                         "{category}: {m_lab[metric]}")),
       "annotation_strategy_scores (output/annotation_strategies.csv)")
   add(asc %>% filter(cat == "mean") %>%
         transmute(name = str_glue("annotation_{slug}_n_titles"), value = n_titles,
