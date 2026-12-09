@@ -5,9 +5,10 @@ Run from targets (R/annotation_strategies.R, annotation_compute["bert"] = TRUE) 
   python3 playlist_annotation/bert_baseline.py --data data/annotation/eval_search.csv --quick     about a minute: one fold, one epoch
   python3 playlist_annotation/bert_baseline.py --data data/annotation/eval_search.csv            the full comparison (three models)
   python3 playlist_annotation/bert_baseline.py --data data/annotation/eval_search.csv --models FacebookAI/xlm-roberta-large \
-          --predict-data data/annotation/eval_SET.csv          final scoring: also predict the validation set
+          --predict-data data/annotation/eval_SET.csv [eval_SET2.csv ...]    final scoring: also predict the validation sets
 
-Writes data/annotation/runs/bert_<model>/pred_search.json (CV) and, with --predict-data, pred_SET.json. NEVER give it eval_check.csv.
+Writes data/annotation/runs/bert_<model>/pred_search.json (CV) and, with --predict-data, pred_SET.json for each file
+(one final model predicts them all). NEVER give it eval_check.csv.
 
 Same folds as baselines.py, so every search title is predicted by a model that never saw it. The decision thresholds of a fold come
 from the other folds. The model reads the title and, when known, the playlist's main artists, as the LLM does (--no-artists to
@@ -63,20 +64,21 @@ def train_predict(name, A, B, Y, tr, te, a):
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--data", required=True, help="eval_search.csv"); p.add_argument("--models", nargs="+", default=MODELS)
     p.add_argument("--epochs", type=int, default=8); p.add_argument("--lr", type=float, default=3e-5); p.add_argument("--batch", type=int, default=16); p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--no-artists", action="store_true"); p.add_argument("--predict-data", help="eval_SET.csv of the validation set: also predict it")
+    p.add_argument("--no-artists", action="store_true"); p.add_argument("--predict-data", nargs="+", default=[], help="eval_SET.csv of validation sets: also predict them")
     p.add_argument("--out", default="data/annotation/runs"); p.add_argument("--quick", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="random scores instead of a model: tests the rest of the script without a GPU")
     a = p.parse_args()
-    for f in (a.data, a.predict_data or ""):
+    for f in [a.data] + a.predict_data:
         if "check" in os.path.basename(f): sys.exit("The check titles are held back.")
-    if a.predict_data and os.path.basename(a.predict_data) == "eval_search.csv": sys.exit("Search is scored by CV.")
+    if any(os.path.basename(f) == "eval_search.csv" for f in a.predict_data): sys.exit("Search is scored by CV.")
     if not a.dry_run:
         import torch
         if not torch.cuda.is_available(): sys.exit("No GPU found. Start a GPU service first.")
         print("GPU:", torch.cuda.get_device_name(0))
     read = lambda f: list(csv.DictReader(open(f, encoding="utf-8", newline="")))
-    rows = read(a.data); new = read(a.predict_data) if a.predict_data else []; n = len(rows)
-    w = os.path.basename(a.predict_data or "eval_.csv")[5:-4]
+    rows = read(a.data); n = len(rows)
+    parts = [(os.path.basename(f)[5:-4], read(f)) for f in a.predict_data]      # (set name, rows), predicted together
+    new = [r for _, rs in parts for r in rs]
     Y = np.array([[int(r[k]) if r[k] else -1 for k in K] for r in rows]); allr = rows + new; tgt = np.arange(n, len(allr))
     Yd = np.vstack([Y, [[int(r[k]) if r.get(k) else 0 for k in K] for r in new]]) if new else Y      # dry run only: fake scores follow the codes
     A = [r["title"] for r in allr]; B = ["" if a.no_artists else ", ".join(json.loads(r["artists"])[:5]) for r in allr]; f = folds(n)
@@ -101,10 +103,12 @@ def main():
         where = put("search", P, rows)
         print(f"{short} [{n} titles, 10-fold CV] mean F1 {np.nanmean(F):.3f}  " + " ".join(f"{k} {v:.2f}" for k, v in zip(K, F)) + f"  -> {where}", flush=True)
         if new:
-            Pn = run(name, np.arange(n), tgt, 99) > cutoffs(S, Y)
-            msg = f"{short}: trained on all {n} search titles, predicted {len(new)} titles of {w} -> {put(w, Pn, new)}"
-            Yn = np.array([[int(r[k]) if r.get(k) else -1 for k in K] for r in new])
-            if (Yn >= 0).any(): Fn = f1s(Yn, Pn); msg += f"  mean F1 {np.nanmean(Fn):.3f}  " + " ".join(f"{k} {v:.2f}" for k, v in zip(K, Fn))
-            print(msg, flush=True)
+            Pall = run(name, np.arange(n), tgt, 99) > cutoffs(S, Y); i0 = 0
+            for w, rs in parts:
+                Pn = Pall[i0:i0 + len(rs)]; i0 += len(rs)
+                msg = f"{short}: trained on all {n} search titles, predicted {len(rs)} titles of {w} -> {put(w, Pn, rs)}"
+                Yn = np.array([[int(r[k]) if r.get(k) else -1 for k in K] for r in rs])
+                if (Yn >= 0).any(): Fn = f1s(Yn, Pn); msg += f"  mean F1 {np.nanmean(Fn):.3f}  " + " ".join(f"{k} {v:.2f}" for k, v in zip(K, Fn))
+                print(msg, flush=True)
 
 if __name__ == "__main__": main()

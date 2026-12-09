@@ -52,6 +52,25 @@ compute_annotation_prediction <- function(id, kind, args, eval_set, runs = "data
   out
 }
 
+# One GPU run for the fine-tuned model: 10-fold CV on the search titles, then one model trained on all of them predicts
+# every validation set; uploads each prediction where annotation_prediction() fetches it. Run on a GPU service after
+# tar_make() (which writes the eval files): source the R/ files, then compute_bert_validation().
+compute_bert_validation <- function(sets = c("validation_personal", "validation_personal_ctl", "validation_editorial", "validation_friends_ctl"),
+                                    id = "bert_xlm-roberta-large", model = "FacebookAI/xlm-roberta-large",
+                                    runs = "data/annotation/runs", dry_run = FALSE){
+  files <- paste0("data/annotation/eval_", c("search", sets), ".csv")
+  if(any(!file.exists(files))) stop("Missing eval files (run tar_make() first): ", paste(files[!file.exists(files)], collapse = ", "))
+  run_python("bert_baseline.py", c("--data", files[1], "--models", model, "--out", runs, "--predict-data", files[-1], if(dry_run) "--dry-run"))
+  if(dry_run) return(invisible(file.path(runs, paste0(id, "_DRYRUN"))))
+  s3 <- initialize_s3()
+  for(set in c("search", sets)){
+    out <- file.path(runs, id, paste0("pred_", set, ".json")); if(!file.exists(out)) stop("No prediction file ", out)
+    s3$put_object(Bucket = "scoavoux", Key = paste0(annotation_s3_folder, "/predictions/", set, "/", id, ".json"), Body = out)
+    message("uploaded ", set)
+  }
+  invisible(TRUE)
+}
+
 # Fetch (and first compute and upload, when compute is TRUE) one strategy's
 # predictions. eval_files and deps are passed only so that targets reruns this
 # when the gold codes, the scripts or the prompts change.
