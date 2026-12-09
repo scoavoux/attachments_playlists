@@ -100,9 +100,10 @@ apply_decisions <- function(d, corrections){
   # 24. a language, a country flag or an instrument is a genre
   lang <- "\\b(anglais|english|englisch|espa[ñn]ol|espagnol|spanish|italien(ne)?s?|italian|allemand|german|deutsch|portugais|portuguese|brasil|br[ée]sil|arabe|arabic|russe|russian|japonais|japanese|cor[ée]en|korean|k-?pop|chinois|turc|grec|greek|fran[\u00e7c]ais(es?)?|french)\\b"   # (2026-12-09) French too
   instr <- "\\b(violons?|violin|piano|guitares?|guitars?|ukul[ée]l[ée]|accord[ée]on|saxo(phone)?|batterie|drums?|fl[ûu]tes?|harpe|harp|cello|violoncelle|trompette|trumpet|acc?oustique|acc?oustic)\\b"
-  d$genre <- set1(d$genre, str_detect(t, lang) | (str_detect(t, instr) & !str_detect(t, "guitar hero")) | str_detect(t, "[\U0001F1E6-\U0001F1FF]{2}"), 1)
+  d$genre <- set1(d$genre, str_detect(t, lang) | (str_detect(t, instr) & !str_detect(t, "guitar hero")) | str_detect(t, "[\U0001F1E6-\U0001F1FF]{2}") |
+                      str_detect(t, "[\U0001F3B7-\U0001F3BB\U0001F941\U0001FA95\U0001FA97]"), 1)   # (2026-12-09) instrument emojis
   # 25. favourite words are top
-  d$top <- set1(d$top, str_detect(t, "favorit[aoe]s?|\\bfavou?rites?\\b|essen[ct]i[ae]ls?|\\bs[ée]l[ée]c(tion|ton|t)?s?\\b"), 1)
+  d$top <- set1(d$top, str_detect(t, "favorit[aoe]s?|\\bfavou?rites?\\b|\\bfavs?\\b|essen[ct]i[ae]ls?|\\bs[ée]l[ée]c(tion|ton|t)?s?\\b"), 1)
   # (2026-12-09) "banger(s)" is a top word
   d$top <- set1(d$top, str_detect(t, "\\bbangers?\\b") & !(d$artist %in% 1), 1)
   # (2026-12-09) "légende(s)", "legends" are top words (not in a named work: "League of Legends")
@@ -157,11 +158,14 @@ apply_decisions <- function(d, corrections){
   # 34. the year of a named concert, live or album is not a period ("Olympia 1973")
   d$period <- set1(d$period, d$artist %in% 1 & str_detect(t, "(19|20)[0-9]{2}") & !decade & !old, 0)
   # 35. Christmas is always an event and a context
-  xmas <- str_detect(t, "no[eë]l|chri?stma+s|xmas")
+  xmas <- str_detect(t, "\\bno[eë]ls?\\b|chri?stma+s|xmas")   # not "Noelia"
   d$event <- set1(d$event, xmas, 1); d$context <- set1(d$context, xmas, 1)
   # 36. "my music" is top; listening queues ("à réécouter", the former buffer category) are not
-  d$top <- set1(d$top, str_detect(t, "^\\P{L}*(my|ma|mes|mon) (music|musique|musiques|sons|songs|sound)\\P{L}*$"), 1)
+  d$top <- set1(d$top, str_detect(t, "^\\P{L}*((tout|toute|tous|toutes) )?(my|ma|mes|mon) (music|musique|musiques|sons|songs|sound)\\P{L}*$"), 1)
   d$top <- set1(d$top, str_detect(t, "r[ée]-? ?[ée]cout|\\b[aà] [ée]couter|to listen|listen later"), 0)
+  # (2026-12-09) TV shows are not artists ("The Voice", "N'oubliez pas les paroles"); religious recitation is a context
+  d$artist <- set1(d$artist, str_detect(t, "\\bth[eé] voice\\b|oubliez pas les paroles|\\bnoplp\\b"), 0)
+  d$context <- set1(d$context, str_detect(t, "\\b(coran|quran|sourates?|surahs?)\\b"), 1)
   # 12. plain errors, one by one
   k <- corrections
   for(i in seq_len(nrow(k))) d[[k$category[i]]] <- set1(d[[k$category[i]]], t == k$title_norm[i], k$value[i])
