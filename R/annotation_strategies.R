@@ -96,7 +96,9 @@ score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1
   set.seed(seed)
   # bootstrap weights: how many times each title is drawn, same draws for every strategy
   W <- rmultinom(n_boot, length(ids), rep(1, length(ids)))      # titles x draws
-  f1 <- function(tp, fp, fn) ifelse(2 * tp + fp + fn > 0, 2 * tp / (2 * tp + fp + fn), NA_real_)
+  # F1 is undefined (NA) when the gold has no positive (tp + fn = 0), whatever the strategy predicts: otherwise a
+  # single false positive gives 0 to one strategy while another, predicting nothing, drops the category from its mean
+  f1 <- function(tp, fp, fn) ifelse(tp + fn > 0, 2 * tp / (2 * tp + fp + fn), NA_real_)
   q <- function(b, p) unname(quantile(b, p, na.rm = TRUE))
   res <- purrr::imap(preds, function(p, s){
     d <- gold |> filter(id %in% ids) |>
@@ -112,7 +114,7 @@ score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1
       pp <- coalesce(as.numeric(!is.na(x$code) & x$pred == 1), 0); tt <- coalesce(as.numeric(x$code == 1), 0)
       list(est = f1(sum(tp), sum(fp), sum(fn)),
            boot = f1(colSums(W * tp), colSums(W * fp), colSums(W * fn)),
-           ratio = sum(pp) / sum(tt), ratio_boot = colSums(W * pp) / colSums(W * tt),
+           ratio = if(sum(tt) > 0) sum(pp) / sum(tt) else NA_real_, ratio_boot = ifelse(colSums(W * tt) > 0, colSums(W * pp) / colSums(W * tt), NA_real_),
            n = sum(!is.na(x$code)))
     }) |> setNames(annotation_categories)
     B <- sapply(by_cat, `[[`, "boot")                          # draws x categories
