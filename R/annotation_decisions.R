@@ -41,7 +41,7 @@ apply_decisions <- function(d, corrections){
   d$event <- set1(d$event, date, 1)
   # 7. occasion + year: event only, not a moment (unless a season or month is named)
   year <- str_detect(t, "(19|20)[0-9]{2}|\\b2k[0-9]{2}\\b"); season <- str_detect(t, paste0(period_word_rx, "|\\b", month_rx, "\\b"))
-  occasion <- str_detect(t, "no[e\u00eb]l|christmas|nouvel an|new year|r[\u00e9e]veillon|(saint|st)[- ]?sylvestre|anniv|birthday|mariage|wedding|halloween|p[a\u00e2]ques|valentin|festival|hellfest|concert|bapt[e\u00ea]me|vacances")
+  occasion <- str_detect(t, "no[e\u00eb]l|christmas|nouvel an|new year|r[\u00e9e]veillon|(saint|st)[- ]?sylvestre|anniv|birthday|mariage|wedding|halloween|p[a\u00e2]ques|valentin|festival|hellfest|concert|bapt[e\u00ea]me|vacances|super ?bowl|coupe du monde|world cup|jeux olympiques|olympics|eurovision|\\bpride\\b")   # (2026-12-09) sports events, pride
   d$moment <- set1(d$moment, occasion & year & !season & d$event %in% 1, 0)
   # 8. place + year: a trip, so an event; a place alone: nothing, unless the codes say it is the music's origin (genre)
   place <- "(martinique|guadeloupe|gwada|r[\u00e9e]union|corse|gerardmer|bayonne|biarritz|st\\.? martin|saint martin|pau|nice|paris|marseille|lyon|rome|ibiza|barcelone|madrid|lisbonne|porto|londres|london|berlin|amsterdam|new york|bali|tha[i\u00ef]lande|japon|gr[e\u00e8]ce|italie|espagne|portugal|maroc|croatie|vend[\u00e9e]e|bretagne)"
@@ -62,7 +62,7 @@ apply_decisions <- function(d, corrections){
   # --- Samuel's answers of 2026-12-04 (notes/night_report.md, questions 1 to 6) ---
   # 13. a party or meal that is named (a person), dated or tied to an occasion is an event, never a context; "soir\u00e9e" or "ap\u00e9ro" alone is a context.
   #     Described parties ("soir\u00e9e \u00e9lectro") keep their codes.
-  party <- str_detect(t, "\\b(soir[\u00e9e]es?|boums?|f[\u00eae]tes?|party|parties|teuf|ap[\u00e9e]ros?|repas|bbq|barbecue)\\b")
+  party <- str_detect(t, "\\b(soir[\u00e9e]es?|boums?|f[\u00eae]tes?|party|parties|teuf|ap[\u00e9e]ros?|repas|bbq|barbecue|brunch|d[\u00e9e]jeuners?|d[\u00eei]ners?|dinners?)\\b")   # (2026-12-09) brunch, meals
   other_ctx <- str_detect(t, "blind ?test|karaok|sport|danse|dance|voiture|travail")
   named_party <- party & (d$person %in% 1 | d$event %in% 1 | date | str_detect(t, "(?<![0-9/.-])[0-9]{1,2}[/.-][0-9]{1,2}(?![0-9/.-])") | str_detect(t, "anniv|birthday|mariage|[0-9]+ ?(ans|yo)\\b"))
   d$event <- set1(d$event, named_party, 1); d$context <- set1(d$context, named_party & !other_ctx, 0)
@@ -76,7 +76,10 @@ apply_decisions <- function(d, corrections){
   # 17. la rentr\u00e9e is a moment
   d$moment <- set1(d$moment, str_detect(t, "\\brentr[\u00e9e]e\\b"), 1)
   # 18. hits or tubes with a year, a decade or a genre are not top (unless another word says so)
-  hits <- str_detect(t, "\\b(hits?|tubes?)\\b") & (d$genre %in% 1 | d$period %in% 1 | d$moment %in% 1 | year)
+  #     (2026-12-09) a season or month ("hits de l'été") does not count, nor a period coded for "classiques" alone
+  dec_word <- str_detect(t, "(?<![0-9])(19|20)?[0-9]0 ?'? ?s\\b|ann[ée]es (19|20)?[0-9]0\\b|\\b(sixties|seventies|eighties|nineties)\\b|(?<![0-9])[0-9]0(?![0-9])")
+  hits <- str_detect(t, "\\b(hits?|tubes?)\\b") & (d$genre %in% 1 | (d$period %in% 1 & (!str_detect(t, "classi") | dec_word)) |
+                                                    (d$moment %in% 1 & !season) | year)
   d$top <- set1(d$top, hits & !str_detect(t, "\\btop\\b|best|meilleur|favori|pr[\u00e9e]f|essenti|coup de c"), 0)
   # 19. the author alone ("moi", "me") is a person
   d$person <- set1(d$person, str_detect(t, "^\\P{L}*(moi|me|me,? myself (and|&) i)\\P{L}*$") & !(d$artist %in% 1), 1)
@@ -88,20 +91,24 @@ apply_decisions <- function(d, corrections){
   dancing <- str_detect(t, "\\b(danse[rs]?|dansants?|dansantes?|dansons|bouge[rsz]?|bougeons|dance ?floor|danceflooor|shake|twerk)\\b|\\bon danse\\b|\\bça bouge\\b")
   d$context <- set1(d$context, dancing & !(d$artist %in% 1), 1)
   # 22. "ambiance" is a mood; the rest of the title keeps its own codes ("ambiance copains": mood and context)
-  d$mood <- set1(d$mood, str_detect(t, "\\bambiances?\\b") & !(d$artist %in% 1), 1)
+  d$mood <- set1(d$mood, str_detect(t, "\\bambiances?\\b"), 1)   # (2026-12-09) even with an artist ("hotel costes musique d'ambiance")
   # 23. a car is a context, even alone
   car <- str_detect(t, "\\b(voitures?|autos?|automobiles?|bagnoles?|caisses?|carplay|road ?trips?|bmw|audi|mercedes|peugeot|renault|clio|twingo|tesla|porsche|type r)\\b|^\\P{L}*cars?\\P{L}*$") |
     (!str_detect(t, "[\\p{L}\\p{N}]") & str_detect(t, "[\U0001F697\U0001F3CE\U0001F699]"))
   d$context <- set1(d$context, car & !(d$artist %in% 1), 1)
   # --- Group A (2026-12-05): codes that contradicted rules already decided (notes/inconsistent_codes.md) ---
   # 24. a language, a country flag or an instrument is a genre
-  lang <- "\\b(anglais|english|englisch|espa[ñn]ol|espagnol|spanish|italien(ne)?s?|italian|allemand|german|deutsch|portugais|portuguese|brasil|br[ée]sil|arabe|arabic|russe|russian|japonais|japanese|cor[ée]en|korean|k-?pop|chinois|turc|grec|greek)\\b"
+  lang <- "\\b(anglais|english|englisch|espa[ñn]ol|espagnol|spanish|italien(ne)?s?|italian|allemand|german|deutsch|portugais|portuguese|brasil|br[ée]sil|arabe|arabic|russe|russian|japonais|japanese|cor[ée]en|korean|k-?pop|chinois|turc|grec|greek|fran[\u00e7c]ais(es?)?|french)\\b"   # (2026-12-09) French too
   instr <- "\\b(violons?|violin|piano|guitares?|guitars?|ukul[ée]l[ée]|accord[ée]on|saxo(phone)?|batterie|drums?|fl[ûu]tes?|harpe|harp|cello|violoncelle|trompette|trumpet|acc?oustique|acc?oustic)\\b"
   d$genre <- set1(d$genre, str_detect(t, lang) | (str_detect(t, instr) & !str_detect(t, "guitar hero")) | str_detect(t, "[\U0001F1E6-\U0001F1FF]{2}"), 1)
   # 25. favourite words are top
   d$top <- set1(d$top, str_detect(t, "favorit[aoe]s?|\\bfavou?rites?\\b|essen[ct]i[ae]ls?|\\bs[ée]l[ée]c(tion|ton|t)?s?\\b"), 1)
+  # (2026-12-09) "banger(s)" is a top word
+  d$top <- set1(d$top, str_detect(t, "\\bbangers?\\b") & !(d$artist %in% 1), 1)
+  # (2026-12-09) "légende(s)", "legends" are top words (not in a named work: "League of Legends")
+  d$top <- set1(d$top, str_detect(t, "l[ée]gend") & !(d$artist %in% 1), 1)
   # 26. a heart or a face alone is a mood (a black or white heart alone is nothing); "cool" is a mood
-  heart_face <- str_detect(t, "<3|[❤♥♡\U0001F493-\U0001F49F\U0001F9E1\U0001FA75-\U0001FA77\U0001F90E]|[\U0001F600-\U0001F64F\U0001F910-\U0001F92F\U0001F970-\U0001F97A]")
+  heart_face <- str_detect(t, "<3|[❤♥♡\U0001F493-\U0001F49F\U0001F9E1\U0001FA75-\U0001FA77\U0001F90E]|[\U0001F600-\U0001F64F\U0001F910-\U0001F92F\U0001F970-\U0001F97A\U0001F31A-\U0001F31E]")   # (2026-12-09) moon and sun faces
   d$mood <- set1(d$mood, heart_face & (!str_detect(t, "[\\p{L}\\p{N}]") | str_detect(t, "^\\P{L}*<3\\P{L}*$")), 1)
   d$mood <- set1(d$mood, str_detect(t, "\\bcool(?!\\p{L})") & !str_detect(t, "salut c.est cool") & !(d$artist %in% 1), 1)
   # 27. a year alone: up to 2006 a period, from 2007 a moment. Decades, and old music, are periods
@@ -109,16 +116,22 @@ apply_decisions <- function(d, corrections){
   yr[date] <- NA_integer_   # (2026-12-07) a full date ("01/02/2019") is not a year alone
   d$period <- set1(d$period, !is.na(yr) & yr <= 2006, 1); d$moment <- set1(d$moment, !is.na(yr) & yr <= 2006, 0)
   d$moment <- set1(d$moment, !is.na(yr) & yr >= 2007, 1); d$period <- set1(d$period, !is.na(yr) & yr >= 2007, 0)
-  decade <- str_detect(t, "(?<![0-9])(19|20)?[0-9]0 ?'? ?s\\b|ann[ée]es [0-9]0\\b|\\b(sixties|seventies|eighties|nineties)\\b")
+  decade <- str_detect(t, "(?<![0-9])(19|20)?[0-9]0 ?'? ?s\\b|ann[ée]es (19|20)?[0-9]0\\b|\\b(sixties|seventies|eighties|nineties)\\b")
   old <- str_detect(t, "\\b(old|oldies|ancienn?e?s?|vieux|vieilles?)\\b") & (d$genre %in% 1 | str_detect(t, "musi|chanson|song|\\bsons?\\b"))
   d$period <- set1(d$period, decade | old, 1)
   # 28. children as an audience, anywhere in the title, are a genre
-  d$genre <- set1(d$genre, str_detect(t, "\\b(enfants?|kids?|kidz|comptines?)\\b") & !str_detect(t, "kid cudi|stray kids|kids see ghosts"), 1)
+  d$genre <- set1(d$genre, (str_detect(t, "\\b(enfants?|kids?|kidz|comptines?)\\b") |
+                          # (2026-12-09) bébé as an audience, not a nickname or an artist ("ELINOR BÉBÉ", "Bebe Rexha", "bebe" alone)
+                          (str_detect(t, "\\bb[\u00e9e]b[\u00e9e]s?\\b") & !str_detect(t, "^\\P{L}*b[\u00e9e]b[\u00e9e]s?\\P{L}*$") & !(d$person %in% 1) & !(d$artist %in% 1))) &
+                         !str_detect(t, "kid cudi|stray kids|kids see ghosts"), 1)
   # 29. the author ("moi", "me") inside a title is a person
   d$person <- set1(d$person, (str_detect(t, "\\bmoi\\b") | str_detect(t, "\\b(me|myself)\\P{L}*$")) & !(d$artist %in% 1), 1)
   # --- Group B (Samuel, 2026-12-05) ---
   # 30. style words with no musical sense are a mood; "musique de boîte" is a genre and a context
   d$mood <- set1(d$mood, str_detect(t, "\\b(funky|groov(e|y)?|lounge|lounging|doux|douces?|douceur)\\b") & !(d$artist %in% 1), 1)
+  # 37. (2026-12-09) a weather word used for its feeling is a mood, like the weather emojis (rule 5): rainy, sunny,
+  #     sunshine, pluvieux, grisaille, ensoleillé. Literal or named uses ("soleil apéro", "blanche neige") are not listed.
+  d$mood <- set1(d$mood, str_detect(t, "\\b(rainy|sunny|sunshine|pluvieu(x|se|ses)|grisailles?|ensoleill[ée]e?s?)\\b") & !(d$artist %in% 1), 1)
   boite <- str_detect(t, "musiques? de bo[iî]te|bo[iî]te de nuit")
   d$genre <- set1(d$genre, boite, 1); d$context <- set1(d$context, boite, 1)
   # 31. a party, aperitif or meal with any other word ("repas chocolat", "apéro kizouba") is a one-off: event, not context,
@@ -136,7 +149,7 @@ apply_decisions <- function(d, corrections){
   d$event <- set1(d$event, party_any, 1); d$context <- set1(d$context, party_any, 0)
   # 32. (2026-12-07: "trip hop" is no trip; Saint-Sylvestre is an occasion, rule 7) a trip or stay with a year is an event and a moment; an event with a year that is no occasion or party is a trip
   stay <- str_detect(t, "\\b(vacances?|voyages?|vac|croisi[èe]res?|cruise|stage|s[ée]jour|trip(?! ?-?hop)|club ?med|colo)\\b")
-  trip_year <- year & (trip | stay | (d$event %in% 1 & !occasion & !party2 & !date))
+  trip_year <- year & (trip | stay)   # (2026-12-09) no longer any event + year: festivals, concerts, dates are not trips
   d$moment <- set1(d$moment, trip_year, 1); d$event <- set1(d$event, trip_year & (trip | stay), 1)
   # 33. month/year in figures ("04/22") is a moment, not an event, even next to an activity
   my <- str_detect(t, "(?<![0-9/.-])(0?[1-9]|1[0-2])[/.-](20)?(1[3-9]|[2-9][0-9])(?![0-9/.-])") & !date & !party2
