@@ -88,9 +88,11 @@ compute_bert_validation <- function(sets = c("validation_personal", "validation_
 }
 
 # Fetch (and first compute and upload, when compute is TRUE) one strategy's
-# predictions. eval_files and deps are passed only so that targets reruns this
-# when the gold codes, the scripts or the prompts change.
-annotation_prediction <- function(id, kind, args, eval_set, compute, eval_files, deps){
+# predictions. eval_files, deps and etags are passed only so that targets reruns this
+# when the gold codes, the scripts or the prompts change, or when a file changes on S3
+# (s3_etags). With compute TRUE, the run after a computation recomputes once (the upload
+# changed the ETag); LLM answers then come from the cache.
+annotation_prediction <- function(id, kind, args, eval_set, compute, eval_files, deps, etags = NULL){
   key <- paste0(annotation_s3_folder, "/predictions/", eval_set, "/", id, ".json")
   if(isTRUE(compute) && kind != "fixed"){
     out <- compute_annotation_prediction(id, kind, args, eval_set)

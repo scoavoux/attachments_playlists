@@ -103,7 +103,7 @@ annotation_strategies <- tibble::tribble(
 annotation_prediction_mapped <- tar_map(
   values = dplyr::select(annotation_strategies, id, kind, args, compute, deps, target),
   names = target, unlist = FALSE,
-  tar_target(annotation_pred, annotation_prediction(id, kind, args, "search", compute, annotation_eval_files, deps),
+  tar_target(annotation_pred, annotation_prediction(id, kind, args, "search", compute, annotation_eval_files, deps, s3_etags),
              format = "file", repository = "local")
 )
 annotation_prediction_targets <- list(
@@ -272,8 +272,10 @@ list(
   tar_target(volume_play,          make_volume_play_data(volume_play_files$Key)),
 
   # Playlists data
-  tar_target(automatic_favourites_file, fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
-                                                      "data/temp/automatic_favourites_ids.csv"),
+  # ETags of the hand-made S3 inputs: the downloads below take it as an argument, so they rerun when S3 changes
+  tar_target(s3_etags,             s3_etags_listing(), cue = tar_cue("always")),
+  tar_target(automatic_favourites_file, { s3_etags; fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
+                                                      "data/temp/automatic_favourites_ids.csv") },
                                     format = "file", repository = "local"),
   tar_target(playlists_raw,        make_playlist_data(users = users, automatic_favourites_file)),
   tar_target(unique_titles,        make_playlists_unique_titles(playlists = playlists_raw), format = "file", repository = "local"),
@@ -342,8 +344,8 @@ list(
   # Socio-demographic targets: see socdem_targets (respondents sample only)
 
   # Classifier quality (R/classifier_diagnostics.R) ------
-  tar_target(gold_files,            purrr::map_chr(gold_sets, function(g)
-                                      if(!is.null(g$s3_key)) fetch_s3_file(g$s3_key, g$file) else g$file),
+  tar_target(gold_files,            { s3_etags; purrr::map_chr(gold_sets, function(g)
+                                      if(!is.null(g$s3_key)) fetch_s3_file(g$s3_key, g$file) else g$file) },
                                     format = "file", repository = "local"),
   tar_target(gold_standards,        { gold_files; read_gold_standards(gold_files, gold_sets) }),
   # local annotation files of the models (tracked so that changes trigger a rebuild)
@@ -359,7 +361,7 @@ list(
   tar_target(classifier_diagnostics_legacy, read_classifier_diagnostics_legacy(classifier_diagnostics_legacy_file)),
 
   # Hand-coded titles (R/annotation_gold.R) and annotation strategies (R/annotation_strategies.R) ------
-  tar_target(annotation_input_files, fetch_annotation_inputs(annotation_input_keys),
+  tar_target(annotation_input_files, { s3_etags; fetch_annotation_inputs(annotation_input_keys) },
                                     format = "file", repository = "local"),
   # one row per coding, rules applied; attributes: contested codes, number of tracklist corrections
   tar_target(annotation_dev_set,    build_annotation_dev_set(setNames(annotation_input_files, names(annotation_input_keys))),
@@ -458,11 +460,11 @@ list(
 
   # Editorial playlists (scraped public Deezer playlists; kept on S3 in records_w3/playlists_editorial/, not in
   # the public repo; downloaded to data/editorial/, which is gitignored) ------
-  tar_target(editorial_raw_file,    fetch_s3_file("records_w3/playlists_editorial/deezer_editorial_playlists.csv",
-                                                  "data/editorial/deezer_editorial_playlists.csv"),
+  tar_target(editorial_raw_file,    { s3_etags; fetch_s3_file("records_w3/playlists_editorial/deezer_editorial_playlists.csv",
+                                                  "data/editorial/deezer_editorial_playlists.csv") },
                                     format = "file", repository = "local"),
-  tar_target(editorial_annotated_file, fetch_s3_file("records_w3/playlists_editorial/editorial_annotated.csv",
-                                                     "data/editorial/editorial_annotated.csv"),
+  tar_target(editorial_annotated_file, { s3_etags; fetch_s3_file("records_w3/playlists_editorial/editorial_annotated.csv",
+                                                     "data/editorial/editorial_annotated.csv") },
                                     format = "file", repository = "local"),
   tar_target(editorial,             read_editorial_annotated(editorial_annotated_file)),
   tar_target(editorial_accounts,    count_editorial_accounts(editorial_raw_file)),

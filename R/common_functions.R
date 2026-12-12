@@ -32,6 +32,17 @@ list_s3_objects <- function(prefix, bucket = "scoavoux"){
   dplyr::bind_rows(out)
 }
 
+# ETags of the hand-made S3 inputs, read at every tar_make() (target s3_etags, cue always). The targets that
+# download one of these files take s3_etags as an argument, so they download again when a file changes on S3
+# (a changed download then reruns only what depends on it: format = "file" targets compare contents). Left out:
+# the LLM answer cache and the validation predictions (fetched at every run anyway).
+s3_etags_listing <- function(prefixes = c("records_w3/playlists_annotations_gold/", "records_w3/playlists_played/",
+                                          "records_w3/playlists_editorial/")){
+  dplyr::bind_rows(lapply(prefixes, list_s3_objects)) |>
+    dplyr::filter(!grepl("llm_cache\\.sqlite$|/predictions/validation_", Key)) |>
+    dplyr::select(Key, ETag) |> dplyr::arrange(Key)
+}
+
 # TRUE if this exact key exists (a prefix listing would also match "<key>.bak" or "<key>_old").
 s3_exists <- function(key, bucket = "scoavoux"){
   key %in% list_s3_objects(key, bucket)[["Key"]]
