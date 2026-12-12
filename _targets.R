@@ -422,6 +422,11 @@ list(
   tar_target(annotation_strategy_scores, score_annotation_strategies(
                                       { f <- c(annotation_eval_files, annotation_validation_eval_files); f[basename(f) == paste0("eval_", annotation_eval_set, ".csv")] },
                                       annotation_strategy_files, annotation_strategies)),
+  # every validation sample scored separately and pooled (notes/validation_plan.md); predictions re-fetched from S3 at each run
+  tar_target(annotation_validation_pred_files, fetch_validation_predictions(annotation_strategies),
+                                    format = "file", repository = "local", cue = tar_cue("always")),
+  tar_target(annotation_validation_scores, score_validation_samples(annotation_validation_eval_files,
+                                    annotation_validation_pred_files, annotation_strategies)),
   tar_target(gg_annotation_strategies, plot_annotation_strategies(annotation_strategy_scores, annotation_eval_set),
                                     repository = "local", format = "file"),
   tar_target(groundtruth_file,      { gold_files; "data/groundtruth_reconciliation.csv" },   # downloaded by gold_files

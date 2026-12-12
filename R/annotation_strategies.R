@@ -191,3 +191,42 @@ plot_annotation_strategies <- function(scores, eval_set,
   ggsave(filename, gg, width = 12, height = 8, bg = "white")
   c(filename, table_file)
 }
+
+# Validation samples scored one by one and pooled (round 2, 2026-12-12). Each strategy's predictions for each sample are
+# fetched from S3 (predictions/<set>/<id>.json); "fixed" strategies have none for the validation sets.
+annotation_validation_samples <- c(personal = "validation_personal", personal_ctl = "validation_personal_ctl",
+                                   editorial = "validation_editorial", friends = "validation_friends_ctl")
+annotation_validation_pools <- list(personal_all = c("personal", "personal_ctl"),
+                                    all = c("personal", "personal_ctl", "editorial", "friends"))
+
+fetch_validation_predictions <- function(strategies, sets = annotation_validation_samples){
+  ids <- strategies$id[strategies$kind != "fixed"]
+  grid <- tidyr::expand_grid(set = unname(sets), id = ids)
+  purrr::map2_chr(grid$set, grid$id, ~ fetch_s3_file(paste0(annotation_s3_folder, "/predictions/", .x, "/", .y, ".json"),
+                                                    file.path("data/annotation_strategies", .x, paste0(.y, ".json"))))
+}
+
+# Pooled sets: ids prefixed by their set (written to a temporary folder, codes only), then the same paired bootstrap.
+score_validation_samples <- function(eval_files, pred_files, strategies,
+                                     samples = annotation_validation_samples, pools = annotation_validation_pools){
+  strategies <- strategies |> filter(kind != "fixed")
+  gold_of <- function(set){ f <- eval_files[basename(eval_files) == paste0("eval_", set, ".csv")]
+                            if(length(f) != 1) stop("Missing eval file for ", set); f }
+  pred_of <- function(set) pred_files[basename(dirname(pred_files)) == set]
+  pool <- function(name, sets){
+    d <- file.path(tempdir(), "validation_pools", name); dir.create(d, recursive = TRUE, showWarnings = FALSE)
+    g <- purrr::map_dfr(sets, ~ read_csv(gold_of(.x), col_types = cols(.default = col_character())) |>
+                          select(id, all_of(annotation_categories)) |> mutate(id = paste0(.x, "_", id)))
+    write_csv(g, file.path(d, "gold.csv"))
+    files <- purrr::map_chr(strategies$id, function(i){
+      p <- unlist(purrr::map(unname(sets), function(s){
+        x <- jsonlite::fromJSON(file.path("data/annotation_strategies", s, paste0(i, ".json")), simplifyVector = FALSE)
+        setNames(x, paste0(s, "_", names(x))) }), recursive = FALSE)
+      out <- file.path(d, paste0(i, ".json")); jsonlite::write_json(p, out, auto_unbox = TRUE, null = "null"); out })
+    list(gold = file.path(d, "gold.csv"), files = files)
+  }
+  runs <- c(purrr::map(samples, ~ list(gold = gold_of(.x), files = pred_of(.x))),
+            purrr::imap(pools, ~ pool(.y, unname(samples[.x]))))
+  purrr::imap_dfr(runs, ~ score_annotation_strategies(.x$gold, .x$files, strategies) |> mutate(sample = .y)) |>
+    mutate(sample = factor(sample, names(runs)))
+}
