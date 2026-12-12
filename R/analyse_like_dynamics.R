@@ -650,7 +650,7 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
 
 # Summary across users. Per-user shares are computed for users with at least
 # min_plays plays in the cell (variant x dim x level); pooled shares use all
-# plays. Time shares: among plays with a valid time (NA without time column).
+# plays.
 # Also, pooled: plays per liked song vs per non-liked song (the contrast the
 # shares make tangible).
 summarise_liked_listening <- function(liked_listening, min_plays = 100,

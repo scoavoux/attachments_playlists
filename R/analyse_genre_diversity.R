@@ -5,7 +5,7 @@
 # Revised 2026-11-19 (branch regimes-genre-v2): genre at the SONG level (PI).
 # Sources (all on S3, bucket scoavoux):
 #  - Playlist contents: records_w3/playlists_data/RECORDS_hashed_user_playlists.parquet,
-#    column tracks.list[].element = Deezer song_id (as in make_tracklist_data()).
+#    column tracks.list[].element = Deezer song_id (the playlists parquet).
 #  - Item tables (Deezer's own metadata): records_w3/items/song.snappy.parquet
 #    (newer, priority) and records_w3/items/songs.snappy.parquet (older): per
 #    song_id, album_id, artist_id, main_genre (VARCHAR, ~32 values: pop,

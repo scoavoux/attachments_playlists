@@ -270,7 +270,7 @@ fit_sorting_mixture <- function(user_sorting, params){
     fb <- tryCatch(mclust::Mclust(X[idx, , drop = FALSE], G = best$G, modelNames = best$modelName, prior = prior,
                                   initialization = ib, verbose = FALSE), error = function(e) NULL)
     if(is.null(fb)) next
-    ari[b] <- mclust::adjustedRandIndex(predict(fb, X)$classification, best$classification)
+    ari[b] <- adjusted_rand_index(predict(fb, X)$classification, best$classification)
   }
   bic_tbl <- as.data.frame(unclass(bic)[, , drop = FALSE]) %>% tibble::rownames_to_column("G") %>%
     pivot_longer(-G, names_to = "model", values_to = "bic") %>% mutate(G = as.integer(G))

@@ -278,9 +278,6 @@ list(
                                                       "data/temp/automatic_favourites_ids.csv") },
                                     format = "file", repository = "local"),
   tar_target(playlists_raw,        make_playlist_data(users = users, automatic_favourites_file)),
-  tar_target(unique_titles,        make_playlists_unique_titles(playlists = playlists_raw), format = "file", repository = "local"),
-  # Not used downstream:
-  tar_target(tracklists,           make_tracklist_data(playlists = playlists_raw)),
   # Listing (with ETags) is re-run every time, so new or modified annotation
   # files trigger a rebuild of `playlists`.
   tar_target(playlists_annotation_data_files, list_playlists_annotation_data_files(),
@@ -431,7 +428,7 @@ list(
                                     annotation_validation_pred_files, annotation_strategies)),
   tar_target(gg_annotation_strategies, plot_annotation_strategies(annotation_strategy_scores, "search"),
                                     repository = "local", format = "file"),
-  tar_target(groundtruth_file,      { gold_files; "data/groundtruth_reconciliation.csv" },   # downloaded by gold_files
+  tar_target(groundtruth_file,      { gold_files; gold_sets$users_handcoded$file },   # downloaded by gold_files
                                     format = "file", repository = "local"),
   tar_target(groundtruth_summary,   summarise_groundtruth(groundtruth_file)),
 
@@ -440,7 +437,7 @@ list(
   # song-level Deezer item genre, album then artist fallback in the same
   # vocabulary; song_only; style_tags; deezer_album_old = previous version),
   # local parquet in data/temp/playlist_genres/
-  tar_target(playlist_genre_counts_dir, make_playlist_genre_counts(playlists),
+  tar_target(playlist_genre_counts_dir, make_playlist_genre_counts(playlists_raw),   # ids only: annotation updates do not rerun it
                                     format = "file", repository = "local"),
   tar_target(playlist_genre_diversity, compute_playlist_genre_diversity(playlist_genre_counts_dir,
                                         # the smallest in-sample playlist has this many genred tracks (rarefied richness defined for all)

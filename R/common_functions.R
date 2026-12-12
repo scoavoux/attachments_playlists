@@ -48,6 +48,8 @@ s3_exists <- function(key, bucket = "scoavoux"){
   key %in% list_s3_objects(key, bucket)[["Key"]]
 }
 
+.duck_counter <- new.env(); .duck_counter$n <- 0L
+
 # DuckDB connection with httpfs and an S3 secret built from the environment
 # (~/.Renviron). memory_limit + temp_directory let large window/sort
 # operations spill to disk instead of exhausting RAM.
@@ -58,9 +60,10 @@ duck_connect <- function(memory_limit = "2GB",
   require(duckdb)
   # One subdirectory per connection: successive connections in the same R
   # process must not clean up each other's spill files.
+  # (a counter, not sample.int(): drawing a random number would move the RNG of the caller, and its seeds)
+  .duck_counter$n <- .duck_counter$n + 1L
   temp_directory <- file.path(temp_directory,
-                              paste0("c", Sys.getpid(), "_", format(Sys.time(), "%H%M%OS3"),
-                                     "_", sample.int(1e6, 1)))
+                              paste0("c", Sys.getpid(), "_", format(Sys.time(), "%H%M%OS3"), "_", .duck_counter$n))
   dir.create(temp_directory, recursive = TRUE, showWarnings = FALSE)
   # shared_home: cache the httpfs extension in ~/.duckdb instead of re-downloading it
   con <- dbConnect(duckdb::duckdb(shared_home = TRUE), bigint = "integer64")

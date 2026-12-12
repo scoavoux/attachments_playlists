@@ -390,28 +390,7 @@ make_playlist_data <- function(users, automatic_favourites_file){
   tibble::as_tibble(DBI::dbGetQuery(con, sql))
 }
 
-make_playlists_unique_titles <- function(playlists){
-  pt <- distinct(playlists, title)
-  filename <- "data/temp/unique_playlists_titles.csv"
-  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
-  write_csv(pt, filename)
-  return(filename)
-}
-
-# Not used downstream (kept for exploratory work).
-make_tracklist_data <- function(playlists){
-  con <- duck_connect()
-  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
-  duckdb::duckdb_register(con, "pl", dplyr::distinct(dplyr::select(playlists, playlist_id)))
-  sql <- sprintf("
-    SELECT playlist_id, song_id FROM (
-      SELECT p.playlist_id, unnest(p.tracks.list).element AS song_id
-      FROM read_parquet('%s') p
-      SEMI JOIN pl ON p.playlist_id = pl.playlist_id)", s3_uri(playlists_key))
-  tibble::as_tibble(DBI::dbGetQuery(con, sql))
-}
-
-# Not used downstream (kept for exploratory work).
+# The users' favourites (target favorites: liked share by playlist type, liked listening).
 make_favorites_data <- function(users){
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))

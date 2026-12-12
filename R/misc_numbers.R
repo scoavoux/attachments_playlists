@@ -187,7 +187,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
   # Editorial playlists
   add(editorial_accounts %>% transmute(name = paste0("editorial_n_", slugify(account_type)), value = n_playlists,
                                        description = str_glue("Scraped Deezer editorial playlists, account type {account_type}")),
-      "editorial_accounts (../data/deezer_editorial_playlists.csv)")
+      "editorial_accounts (data/editorial/deezer_editorial_playlists.csv, from S3)")
   es <- editorial_shares %>% mutate(slug = slugify(category))
   add(bind_rows(
     es %>% distinct(group, top_coding, n_playlists, total_fans, mean_labels) %>% filter(top_coding == "as_is") %>%

@@ -164,7 +164,7 @@ apply_decisions <- function(d, corrections){
   #     and a moment (for holidays this overrides rule 7: the later rule wins)
   stay <- str_detect(t, "\\b(vacances?|voyages?|vac|croisi[èe]res?|cruise|stage|s[ée]jour|trip(?! ?-?hop)|club ?med|colo)\\b")
   trip_year <- year & (trip | stay)   # (2026-12-09) no longer any event + year: festivals, concerts, dates are not trips
-  d$moment <- set1(d$moment, trip_year, 1); d$event <- set1(d$event, trip_year & (trip | stay), 1)
+  d$moment <- set1(d$moment, trip_year, 1); d$event <- set1(d$event, trip_year, 1)
   # 33. month/year in figures ("04/22") is a moment, not an event, even next to an activity
   my <- str_detect(t, "(?<![0-9/.-])(0?[1-9]|1[0-2])[/.-](20[0-9]{2}|1[3-9]|[2-9][0-9])(?![0-9/.-])") & !date & !party2   # (2026-12-12) 04/2010 too
   d$moment <- set1(d$moment, my, 1); d$event <- set1(d$event, my & !occasion, 0)

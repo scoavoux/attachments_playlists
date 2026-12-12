@@ -71,9 +71,10 @@ sync_llm_cache <- function(cache, cache_key){
 # One GPU run for the fine-tuned model: 10-fold CV on the search titles, then one model trained on all of them predicts
 # every validation set; uploads each prediction where annotation_prediction() fetches it. Run on a GPU service after
 # tar_make() (which writes the eval files): source the R/ files, then compute_bert_validation().
-compute_bert_validation <- function(sets = c("validation_personal", "validation_personal_ctl", "validation_editorial", "validation_friends_ctl"),
-                                    id = "bert_xlm-roberta-large", model = "FacebookAI/xlm-roberta-large",
+# The id is the name bert_baseline.py writes (bert_<model name>), as in annotation_strategies (_targets.R).
+compute_bert_validation <- function(model = "FacebookAI/xlm-roberta-large", sets = unname(annotation_validation_samples),
                                     runs = "data/annotation/runs", dry_run = FALSE){
+  id <- paste0("bert_", basename(model))
   files <- paste0("data/annotation/eval_", c("search", sets), ".csv")
   if(any(!file.exists(files))) stop("Missing eval files (run tar_make() first): ", paste(files[!file.exists(files)], collapse = ", "))
   run_python("bert_baseline.py", c("--data", files[1], "--models", model, "--out", runs, "--predict-data", files[-1], if(dry_run) "--dry-run"))

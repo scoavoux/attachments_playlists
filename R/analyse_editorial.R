@@ -1,8 +1,8 @@
 # Editorial (Deezer) playlists vs users' personal playlists ------
-# Local inputs (outside code/, not on S3):
-#  - ../data/deezer_editorial_playlists.csv: every playlist scraped from the
+# Inputs, downloaded from S3 (records_w3/playlists_editorial/) to data/editorial/:
+#  - deezer_editorial_playlists.csv: every playlist scraped from the
 #    Deezer public API (notes/deezer_api.md), with account_type and fans.
-#  - ../editorial_annotation/csv/editorial_annotated.csv: the subset annotated
+#  - editorial_annotated.csv: the subset annotated
 #    with the users' 9-category LLM pipeline (editorial_annotation/
 #    run_annotation.R): account types deezer_editor_fr, deezer_brand_account,
 #    third_party_chart_curator. One 0/1 column per category.
