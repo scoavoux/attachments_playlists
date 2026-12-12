@@ -155,6 +155,9 @@ plot_liked_share_by_type <- function(liked_share, filename = "output/playlist_ty
 #  - own: hashed_id, pid, is_fav, n_plays (the user's own playlists);
 #  - other: pid, n_plays, n_users (playlists that are not the user's own, any
 #    owner: Deezer editorial, brands, other users), with is_editorial_scraped.
+#    Plays of family "other" are left out (context_4 ext / other / NA with an id
+#    that is neither the user's nor a scraped editorial playlist; see
+#    R/analyse_regimes.R, rule d), as in the regimes analysis.
 # Only aggregates by public playlist id leave the bucket loop.
 make_played_playlists <- function(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file,
                                   n_buckets = 32, user_subset = NULL){
@@ -181,6 +184,7 @@ make_played_playlists <- function(streams_ctx_file, context_family_map, playlist
         FROM s SEMI JOIN plctx p ON s.context_4 = p.context_4 AND s.context_detail = p.context_detail
         LEFT JOIN edids e ON s.context_id = e.pid
         WHERE s.source NOT IN ('favourites', 'own_playlist') AND s.context_id IS NOT NULL
+          AND s.family <> 'other'      -- as the family rule: ids under ext/other/NA contexts match no known playlist
         GROUP BY s.context_id"),
       total = q("SELECT CAST(count(*) AS DOUBLE) AS n_plays FROM s"))
   })

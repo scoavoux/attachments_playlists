@@ -52,20 +52,8 @@ def user_message(batch, artists):
     return "\n".join(lines)
 
 class KNN(X.Runner):
-    def label(self, batch, depth=0):
-        text, got, n = self.call(user_message(batch, self.a.artists)), {}, {}
-        if text:
-            try:
-                for x in json.loads(text)["labels"]:
-                    n[x["id"]] = n.get(x["id"], 0) + 1; got[x["id"]] = {c for c in x["categories"] if c in X.K}
-            except (ValueError, KeyError, TypeError): got = {}
-        res = {r["id"]: got[i] for i, r in enumerate(batch, 1) if n.get(i) == 1}
-        left = [r for r in batch if r["id"] not in res]
-        if left:
-            with X.lock: self.problems += len(left)
-            if depth < 2: res.update(self.label(left, depth + 1) if len(left) < len(batch) else
-                                     {k: v for h in (left[:len(left) // 2], left[len(left) // 2:]) if h for k, v in self.label(h, depth + 1).items()})
-        return res
+    def message(self, batch):
+        return user_message(batch, self.a.artists)
 
 if __name__ == "__main__":
     X.Runner = KNN

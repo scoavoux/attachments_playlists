@@ -119,7 +119,7 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
                                               sizes = c(personal = 500, friends = 250), seed = 20261207,
                                               key = paste0(annotation_s3_folder, "/inputs/validation_sample_round2.csv"),
                                               dest = "data/annotation/validation/validation_sample_round2.csv"){
-  if(nrow(list_s3_objects(key)) > 0) return(fetch_s3_file(key, dest))
+  if(s3_exists(key)) return(fetch_s3_file(key, dest))
   inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d"))
   set.seed(seed)
   pers <- filter(inp, stratum == "personal"); fr <- filter(inp, stratum == "friends")

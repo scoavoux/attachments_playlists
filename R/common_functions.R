@@ -32,6 +32,11 @@ list_s3_objects <- function(prefix, bucket = "scoavoux"){
   dplyr::bind_rows(out)
 }
 
+# TRUE if this exact key exists (a prefix listing would also match "<key>.bak" or "<key>_old").
+s3_exists <- function(key, bucket = "scoavoux"){
+  key %in% list_s3_objects(key, bucket)[["Key"]]
+}
+
 # DuckDB connection with httpfs and an S3 secret built from the environment
 # (~/.Renviron). memory_limit + temp_directory let large window/sort
 # operations spill to disk instead of exhausting RAM.

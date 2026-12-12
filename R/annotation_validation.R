@@ -33,7 +33,7 @@ draw_annotation_validation_sample <- function(playlists_raw, played_playlists, p
                                               round1_file, sizes, seed,
                                               key = "records_w3/playlists_annotations_gold/inputs/validation_sample.csv",
                                               dest = "data/annotation/validation/validation_sample.csv"){
-  if(nrow(list_s3_objects(key)) > 0) return(fetch_s3_file(key, dest))
+  if(s3_exists(key)) return(fetch_s3_file(key, dest))
   ok_title <- function(t) !is.na(t) & str_trim(t) != ""
   round1_ids <- readxl::read_excel(round1_file, sheet = "Annotation", col_types = "text")$playlist_id |> normid_r()
   personal <- playlists_raw |> filter_personal_playlists() |>
@@ -124,7 +124,7 @@ write_annotation_validation_sheets <- function(sample_file, coders = c("coder1",
         }
         openxlsx::saveWorkbook(wb, f)
         key <- paste0(folder, "/", basename(f))
-        if(nrow(list_s3_objects(key)) == 0) initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = f)
+        if(!s3_exists(key)) initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = f)
       }
       out <- c(out, f)
     }
@@ -152,13 +152,14 @@ finalize_validation_sheet <- function(filled_file, batches = NULL, upload = TRUE
   d <- read_validation_sheet(filled_file, batches, blank_to_zero = TRUE) |>
     mutate(finalized = as.character(Sys.Date()))
   out <- sub("\\.xlsx$", "_final.csv", filled_file)
+  key <- paste0(annotation_s3_folder, "/inputs/validation_sheets/final/", basename(out))
+  if(!file.exists(out) && s3_exists(key)) fetch_s3_file(key, out)   # batches finalized on another machine
   if(file.exists(out)) d <- bind_rows(read_csv(out, col_types = cols(.default = "c")) |>
                                         filter(!batch %in% d$batch) |>
                                         mutate(across(all_of(annotation_categories), as.integer)), d)
   d <- arrange(d, batch)
   write_csv(d, out)
-  if(upload) initialize_s3()$put_object(Bucket = "scoavoux", Body = out,
-                                        Key = paste0(annotation_s3_folder, "/inputs/validation_sheets/final/", basename(out)))
+  if(upload) initialize_s3()$put_object(Bucket = "scoavoux", Body = out, Key = key)
   message(basename(out), ": ", nrow(d), " titles, batches ", paste(unique(d$batch), collapse = ", "))
   d |> filter(batch %in% (if(is.null(batches)) unique(d$batch) else batches), rowSums(pick(all_of(annotation_categories))) == 0) |>
     select(batch, sample_ids, title, link, comment)
@@ -222,7 +223,7 @@ check_validation_strictness <- function(filled_file, batches = NULL, search_file
 fetch_validation_tracks <- function(sample_file, key = paste0(annotation_s3_folder, "/inputs/validation_tracks.csv"),
                                     dest = "data/annotation/validation/validation_tracks.csv",
                                     sources = genre_sources, memory_limit = "1500MB", threads = 2L){
-  if(nrow(list_s3_objects(key)) > 0) return(fetch_s3_file(key, dest))
+  if(s3_exists(key)) return(fetch_s3_file(key, dest))
   ids <- read_csv(sample_file, col_types = cols(.default = "c")) |> filter(stratum == "personal") |>
     distinct(playlist_id = as.numeric(playlist_id))
   con <- duck_connect(memory_limit = memory_limit, threads = threads)
@@ -286,7 +287,7 @@ write_validation_eval_set <- function(final_file, tracks_file, sample_file, shee
 # finalize_validation_sheet()); named by sheet. Missing sheets (not finalized yet) are skipped.
 fetch_validation_final <- function(sheets, coder = "coder1", dest = "data/annotation/inputs/validation_final"){
   keys <- paste0(annotation_s3_folder, "/inputs/validation_sheets/final/validation_", sheets, "_", coder, "_final.csv")
-  ok <- vapply(keys, function(k) nrow(list_s3_objects(k)) > 0, TRUE)
+  ok <- vapply(keys, function(k) s3_exists(k), TRUE)
   f <- vapply(keys[ok], function(k) fetch_s3_file(k, file.path(dest, basename(k))), "")
   setNames(unname(f), sheets[ok])
 }

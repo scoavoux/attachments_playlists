@@ -55,6 +55,10 @@ def load_accounts():
         return {r["creator_id"]: r["account_type"] for r in csv.DictReader(h)}
 
 def fetch(pid, meta_only, accounts):
+    try: return fetch1(pid, meta_only, accounts)
+    except (AttributeError, KeyError, TypeError, ValueError): return None   # unexpected answer: retried on the next run
+
+def fetch1(pid, meta_only, accounts):
     d = call(f"playlist/{pid}?limit={1 if meta_only else 2000}")
     if d is None:
         return None
@@ -78,6 +82,14 @@ def main():
         ids = list(dict.fromkeys(r["playlist_id"].strip() for r in csv.DictReader(h)))
     ids = [i for i in ids if i.isdigit()]
     done = set()
+    if os.path.exists(a.out) and os.path.getsize(a.out):   # drop a last line cut by an interruption (fetched again)
+        with open(a.out, "rb+") as b:
+            end = b.seek(0, os.SEEK_END); pos = end
+            while pos > 0:   # read back from the end until the last newline
+                start = max(0, pos - 65536); b.seek(start); k = b.read(pos - start).rfind(b"\n")
+                if k >= 0: pos = start + k + 1; break
+                pos = start
+            if pos < end: b.truncate(pos)
     if os.path.exists(a.out):
         with open(a.out, errors="replace") as h:   # a line may be cut mid-character
             for line in h:
@@ -87,11 +99,6 @@ def main():
     print(f"{len(ids)} ids, {len(done)} already fetched, {len(todo)} to do", flush=True)
     t0, n, count = time.time(), 0, collections.Counter()
     with open(a.out, "a") as h, cf.ThreadPoolExecutor(24) as ex:
-        if h.tell():   # last line cut by an interruption
-            with open(a.out, "rb") as b:
-                b.seek(-1, os.SEEK_END)
-                if b.read() != b"\n":
-                    h.write("\n")
         for k in range(0, len(todo), 500):   # chunks: bounded memory
             for fut in cf.as_completed([ex.submit(fetch, i, a.meta_only, accounts) for i in todo[k:k + 500]]):
                 r = fut.result(); n += 1

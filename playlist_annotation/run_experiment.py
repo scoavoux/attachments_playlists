@@ -90,26 +90,35 @@ class Runner:
             time.sleep(min(60, 3 * 2 ** attempt))
         return None
 
-    def label(self, batch, depth=0):
-        """{row id: set of categories}. Ids are local to the request (1..n); titles not answered exactly once are asked again."""
+    def message(self, batch):
+        """The user message: one JSON line per title, ids local to the request (1..n). run_knn.py adds the examples."""
         lines = []
         for i, r in enumerate(batch, 1):
             e = {"id": i, "titre": r["title"]}
             if self.a.artists and r["artists"] != "[]": e["artistes"] = json.loads(r["artists"])
             lines.append(json.dumps(e, ensure_ascii=False))
-        text, got, n = self.call("\n".join(lines)), {}, {}
-        if text:
-            try:
-                for x in json.loads(text)["labels"]:
-                    n[x["id"]] = n.get(x["id"], 0) + 1; got[x["id"]] = {c for c in x["categories"] if c in K}
-            except (ValueError, KeyError, TypeError): got = {}
-        res = {r["id"]: got[i] for i, r in enumerate(batch, 1) if n.get(i) == 1}
+        return "\n".join(lines)
+
+    def label(self, batch, depth=0):
+        """{row id: set of categories}. Titles not answered exactly once are asked again."""
+        got = parse_labels(self.call(self.message(batch)))
+        res = {r["id"]: got[i] for i, r in enumerate(batch, 1) if i in got}
         left = [r for r in batch if r["id"] not in res]
         if left:
             with lock: self.problems += len(left)
             if depth < 2: res.update(self.label(left, depth + 1) if len(left) < len(batch) else
                                      {k: v for h in (left[:len(left) // 2], left[len(left) // 2:]) if h for k, v in self.label(h, depth + 1).items()})
         return res
+
+def parse_labels(text):
+    """{local id: set of categories} for the ids answered exactly once; {} if the answer does not parse."""
+    if not text: return {}
+    n, got = {}, {}
+    try:
+        for x in json.loads(text)["labels"]:
+            n[x["id"]] = n.get(x["id"], 0) + 1; got[x["id"]] = {c for c in x["categories"] if c in K}
+    except (ValueError, KeyError, TypeError): return {}
+    return {i: v for i, v in got.items() if n[i] == 1}
 
 def matrices(rows, pred):
     Y = np.array([[int(r[k]) if r[k] else -1 for k in K] for r in rows]); P = np.array([[int(k in pred[r["id"]]) for k in K] for r in rows])

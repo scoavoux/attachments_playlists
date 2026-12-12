@@ -13,10 +13,13 @@ INPUT.csv: id, title, title_norm, artists (a JSON list), as in data/annotation/e
 target annotation_production_input (data/annotation/production/annotation_input_control.csv, ids "pl" + playlist id). Ids must not reuse the ids of
 eval_search.csv unless the input is a validation set (run_knn.py drops an example whose id equals the title's id).
 prepare writes DIR/requests.jsonl (one line per request of 50 titles) and DIR/chunks.json (request -> title ids).
-fetch writes DIR/pred.json ({id: [categories]}; titles not answered exactly once are null) and DIR/usage.json.
-prepare --retry: a new round for the null titles of DIR/pred.json, 10 titles per request, in DIR/retry1, retry2...
+prepare shuffles the titles (fixed seed) before cutting them into requests, as run_experiment.py does for validation.
+fetch writes DIR/pred.json ({id: [categories]}; titles not answered exactly once are null) and DIR/usage.json, then
+DIR/pred_merged.json for the root DIR (round 0 overlaid by retry1, retry2... in order).
+prepare --retry DIR: a new round, 10 titles per request, in DIR/retry1, retry2..., for the titles still null in the merged
+predictions (titles absent from round 0, e.g. after --n, are never queued). fetch DIR/retryK fetches that round.
 Run from code/. Key: MISTRAL_API_KEY in ~/.Renviron (never printed)."""
-import argparse, csv, json, os, re, sys, time, urllib.error, urllib.request, uuid
+import argparse, csv, json, os, random, re, sys, time, urllib.error, urllib.request, uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_experiment as X
 
@@ -55,16 +58,20 @@ def prepare(a):
     X.ARGS = argparse.Namespace(knn=KNN)
     import run_knn as N                  # builds the example index from eval_search.csv
     rows = list(csv.DictReader(open(a.input)))
+    if len({r["id"] for r in rows}) != len(rows): sys.exit("duplicate ids in " + a.input)
     if a.retry:
-        prev = a.dir
-        pred = json.load(open(os.path.join(prev, "pred.json")))
-        rows = [r for r in rows if pred.get(r["id"]) is None]
+        root = a.dir.rstrip("/")
+        if re.fullmatch(r"retry\d+", os.path.basename(root)): sys.exit("--retry takes the root DIR, not a retry round")
+        pred = merged(root)
+        rows = [r for r in rows if r["id"] in pred and pred[r["id"]] is None]
+        if not rows: sys.exit("no null title left")
         k = 1
-        while os.path.exists(os.path.join(prev, f"retry{k}")): k += 1
-        a.dir, size = os.path.join(prev, f"retry{k}"), 10
+        while os.path.exists(os.path.join(root, f"retry{k}")): k += 1
+        a.dir, size = os.path.join(root, f"retry{k}"), 10
     else:
         size = BATCH
-        if a.n: rows = rows[:a.n]
+        if a.n: rows = random.Random(7).sample(rows, min(a.n, len(rows)))
+    rows = random.Random(3).sample(rows, len(rows))      # validation batches were shuffled (run_experiment.py)
     if os.path.exists(os.path.join(a.dir, "requests.jsonl")): sys.exit(f"{a.dir}/requests.jsonl exists: use another DIR")
     os.makedirs(a.dir, exist_ok=True)
     system = open(PROMPT).read(); chunks = {}
@@ -93,6 +100,15 @@ def status(a):
     print(job.get("status"), {k: job.get(k) for k in ("total_requests", "succeeded_requests", "failed_requests")})
     return job
 
+def merged(root):
+    """Round 0 overlaid by every finished retry round, in order. Raises if a round was prepared but not fetched."""
+    pred = json.load(open(os.path.join(root, "pred.json"))); k = 1
+    while os.path.exists(os.path.join(root, f"retry{k}")):
+        f = os.path.join(root, f"retry{k}", "pred.json")
+        if not os.path.exists(f): sys.exit(f"{root}/retry{k} is not fetched yet")
+        pred.update({i: v for i, v in json.load(open(f)).items() if v is not None and i in pred}); k += 1
+    return pred
+
 def fetch(a):
     job = status(a)
     if job.get("status") not in ("SUCCESS", "FAILED", "TIMEOUT_EXCEEDED", "CANCELLED"): sys.exit("not finished yet")
@@ -105,16 +121,17 @@ def fetch(a):
             if not body.get("choices"): usage["failed_requests"] += 1; continue
             u = body.get("usage") or {}
             usage["prompt_tokens"] += u.get("prompt_tokens", 0); usage["completion_tokens"] += u.get("completion_tokens", 0)
-            ids = chunks[x["custom_id"]]; n, got = {}, {}
-            try:
-                for y in json.loads(body["choices"][0]["message"]["content"])["labels"]:
-                    n[y["id"]] = n.get(y["id"], 0) + 1; got[y["id"]] = sorted({c for c in y["categories"] if c in X.K})
-            except (ValueError, KeyError, TypeError): continue
-            for i, rid in enumerate(ids, 1):
-                if n.get(i) == 1: pred[rid] = got[i]
+            try: got = X.parse_labels(body["choices"][0]["message"]["content"])
+            except (KeyError, IndexError, TypeError): got = {}
+            for i, rid in enumerate(chunks[x["custom_id"]], 1):
+                if i in got: pred[rid] = sorted(got[i])
     json.dump(pred, open(os.path.join(a.dir, "pred.json"), "w")); json.dump(usage, open(os.path.join(a.dir, "usage.json"), "w"))
     miss = sum(v is None for v in pred.values())
-    print(f"{len(pred) - miss} of {len(pred)} titles labelled; {miss} null (prepare --retry for them); usage {usage}")
+    print(f"{len(pred) - miss} of {len(pred)} titles labelled in this round; {miss} null; usage {usage}")
+    d = a.dir.rstrip("/"); root = os.path.dirname(d) if re.fullmatch(r"retry\d+", os.path.basename(d)) else d
+    pred = merged(root); json.dump(pred, open(os.path.join(root, "pred_merged.json"), "w"))
+    miss = sum(v is None for v in pred.values())
+    print(f"merged: {len(pred) - miss} of {len(pred)} titles labelled; {miss} null (prepare --retry {root} for them) -> {root}/pred_merged.json")
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); s = p.add_subparsers(dest="cmd", required=True)

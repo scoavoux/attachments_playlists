@@ -38,7 +38,7 @@ compute_annotation_prediction <- function(id, kind, args, eval_set, runs = "data
   a <- strsplit(args, " +")[[1]]
   if(kind == "llm"){
     cache <- file.path(runs, "cache.sqlite"); cache_key <- paste0(annotation_s3_folder, "/llm_cache.sqlite")
-    if(!file.exists(cache)) fetch_s3_file(cache_key, cache)
+    sync_llm_cache(cache, cache_key)
     run_python(a[1], c(id, a[-1], "--set", eval_set, "--force"))
     initialize_s3()$put_object(Bucket = "scoavoux", Key = cache_key, Body = cache)
   } else if(kind == "baseline"){
@@ -50,6 +50,22 @@ compute_annotation_prediction <- function(id, kind, args, eval_set, runs = "data
   out <- file.path(runs, id, paste0("pred_", eval_set, ".json"))
   if(!file.exists(out)) stop("No prediction file ", out, ": does the id match the name the script writes?")
   out
+}
+
+# Bring the S3 copy of the LLM cache into the local one before a run (answers missing locally are added; local
+# answers are kept), so that the upload after the run never drops answers made on another machine.
+sync_llm_cache <- function(cache, cache_key){
+  if(!s3_exists(cache_key)) return(invisible(cache))
+  if(!file.exists(cache)) return(invisible(fetch_s3_file(cache_key, cache)))
+  tmp <- tempfile(fileext = ".sqlite"); on.exit(unlink(tmp))
+  fetch_s3_file(cache_key, tmp)
+  status <- system2("python3", c("-c", shQuote(paste0(
+    "import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); ",
+    "d.execute('CREATE TABLE IF NOT EXISTS c (k TEXT PRIMARY KEY, text TEXT, cost REAL, out INTEGER)'); ",
+    "d.execute('ATTACH ? AS s', (sys.argv[2],)); d.execute('INSERT OR IGNORE INTO c SELECT * FROM s.c'); d.commit()")),
+    shQuote(cache), shQuote(tmp)))
+  if(!identical(as.integer(status), 0L)) stop("Could not merge the S3 LLM cache into ", cache)
+  invisible(cache)
 }
 
 # One GPU run for the fine-tuned model: 10-fold CV on the search titles, then one model trained on all of them predicts
