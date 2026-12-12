@@ -10,8 +10,8 @@
 # prediction is uploaded there before being fetched. LLM answers are cached in
 # llm_cache.sqlite (same folder), so a recomputation pays only for prompts never
 # sent before.
-# <set> is annotation_eval_set in _targets.R: "search" while tuning, the
-# validation set for the final scoring. Nothing here depends on which one.
+# <set> is "search" (tuning, annotation_strategy_scores) or a validation sample
+# (annotation_validation_scores, fetched by fetch_validation_predictions()).
 #
 # Scores: per-category F1 (titles with a missing code for that category are left
 # out), the mean over categories and the lowest category, on the titles that
@@ -117,6 +117,27 @@ read_annotation_predictions <- function(file){
     filter(!is.na(category))
 }
 
+# Predictions are joined to the gold on id, which is a rank in the eval file: a changed eval file would silently
+# shift them. Stop if a prediction id is not in the gold file, or if a computed strategy misses gold titles other
+# than those left out as prompt examples (run_experiment.py drops the titles equal to a « » term of the prompt).
+check_prediction_ids <- function(gold_file, pred_files, strategies){
+  g <- read_csv(gold_file, col_types = cols(.default = col_character()))
+  prompts <- unique(na.omit(stringr::str_extract(strategies$args, "(?<=--prompt )\\S+")))
+  terms <- unlist(purrr::map(prompts, ~ stringr::str_match_all(paste(readLines(.x, warn = FALSE), collapse = "\n"), "«\\s*(.+?)\\s*»")[[1]][, 2]))
+  terms <- stringr::str_squish(tolower(terms))
+  example_ids <- if("title_norm" %in% names(g)) g$id[g$title_norm %in% terms] else character()
+  purrr::walk2(pred_files, strategies$kind, function(f, kind){
+    p <- names(jsonlite::fromJSON(f, simplifyVector = FALSE))
+    extra <- setdiff(p, g$id)
+    if(length(extra)) stop(basename(f), ": ", length(extra), " prediction ids are not in ", basename(gold_file),
+                           " (eval file changed since the predictions were made?)")
+    miss <- setdiff(setdiff(g$id, p), example_ids)
+    if(kind != "fixed" && length(miss)) stop(basename(f), ": ", length(miss), " titles of ", basename(gold_file),
+                                             " have no prediction (eval file changed since the predictions were made?)")
+  })
+  invisible(TRUE)
+}
+
 # One row per strategy and category (plus "Mean" and "Lowest"): F1, 95% interval, titles; for the 9 categories,
 # the balance (predicted / true prevalence, ratio) with its interval; and the paired difference in F1 between the
 # main strategy (family "Main strategy") and this one (diff, same bootstrap draws: the go/no-go criterion 3 on "Mean").
@@ -125,6 +146,7 @@ score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1
   pick <- function(name){ f <- files[basename(files) == name]
                           if(length(f) != 1) stop("Missing file: ", name); f }
   gold <- read_annotation_gold(gold_file)
+  check_prediction_ids(gold_file, purrr::map_chr(strategies$id, ~ pick(paste0(.x, ".json"))), strategies)
   preds <- purrr::map(strategies$id, ~ read_annotation_predictions(pick(paste0(.x, ".json")))) |> setNames(strategies$id)
   ids <- Reduce(intersect, c(list(unique(gold$id)), purrr::map(preds, ~ unique(.x$id))))
   if(length(ids) == 0) stop("No title is shared by the gold file and all the strategies.")
@@ -209,17 +231,24 @@ plot_annotation_strategies <- function(scores, eval_set,
 }
 
 # Validation samples scored one by one and pooled (round 2, 2026-12-12). Each strategy's predictions for each sample are
-# fetched from S3 (predictions/<set>/<id>.json); "fixed" strategies have none for the validation sets.
+# fetched from S3 (predictions/<set>/<id>.json); "fixed" strategies have none for the validation sets. A strategy with
+# no predictions yet for a sample (e.g. BERT before its GPU run) is left out of that sample and of the pools that
+# contain it. editorial_all = the pilot (draws 1-50) + editorial (draws 51-200): one draw of 200 editorial playlists,
+# proportional to plays, without replacement.
 annotation_validation_samples <- c(personal = "validation_personal", personal_ctl = "validation_personal_ctl",
-                                   editorial = "validation_editorial", friends = "validation_friends_ctl")
+                                   pilot = "validation_pilot", editorial = "validation_editorial",
+                                   friends = "validation_friends_ctl")
 annotation_validation_pools <- list(personal_all = c("personal", "personal_ctl"),
-                                    all = c("personal", "personal_ctl", "editorial", "friends"))
+                                    editorial_all = c("pilot", "editorial"),
+                                    all = c("personal", "personal_ctl", "pilot", "editorial", "friends"))
 
 fetch_validation_predictions <- function(strategies, sets = annotation_validation_samples){
   ids <- strategies$id[strategies$kind != "fixed"]
-  grid <- tidyr::expand_grid(set = unname(sets), id = ids)
-  purrr::map2_chr(grid$set, grid$id, ~ fetch_s3_file(paste0(annotation_s3_folder, "/predictions/", .x, "/", .y, ".json"),
-                                                    file.path("data/annotation_strategies", .x, paste0(.y, ".json"))))
+  have <- list_s3_objects(paste0(annotation_s3_folder, "/predictions/"))[["Key"]]
+  grid <- tidyr::expand_grid(set = unname(sets), id = ids) |>
+    mutate(key = paste0(annotation_s3_folder, "/predictions/", set, "/", id, ".json")) |>
+    filter(key %in% have)
+  purrr::map2_chr(grid$key, file.path("data/annotation_strategies", grid$set, paste0(grid$id, ".json")), fetch_s3_file)
 }
 
 # Pooled sets: ids prefixed by their set (written to a temporary folder, codes only), then the same paired bootstrap.
@@ -229,20 +258,24 @@ score_validation_samples <- function(eval_files, pred_files, strategies,
   gold_of <- function(set){ f <- eval_files[basename(eval_files) == paste0("eval_", set, ".csv")]
                             if(length(f) != 1) stop("Missing eval file for ", set); f }
   pred_of <- function(set) pred_files[basename(dirname(pred_files)) == set]
+  have <- function(sets) strategies |>      # strategies with predictions for every one of these sets
+    filter(purrr::map_lgl(id, function(i) all(purrr::map_lgl(sets, ~ paste0(i, ".json") %in% basename(pred_of(.x))))))
   pool <- function(name, sets){
     d <- file.path(tempdir(), "validation_pools", name); dir.create(d, recursive = TRUE, showWarnings = FALSE)
     g <- purrr::map_dfr(sets, ~ read_csv(gold_of(.x), col_types = cols(.default = col_character())) |>
-                          select(id, all_of(annotation_categories)) |> mutate(id = paste0(.x, "_", id)))
+                          select(id, title_norm, all_of(annotation_categories)) |> mutate(id = paste0(.x, "_", id)))
     write_csv(g, file.path(d, "gold.csv"))
-    files <- purrr::map_chr(strategies$id, function(i){
+    st <- have(sets)
+    files <- purrr::map_chr(st$id, function(i){
       p <- unlist(purrr::map(unname(sets), function(s){
         x <- jsonlite::fromJSON(file.path("data/annotation_strategies", s, paste0(i, ".json")), simplifyVector = FALSE)
         setNames(x, paste0(s, "_", names(x))) }), recursive = FALSE)
       out <- file.path(d, paste0(i, ".json")); jsonlite::write_json(p, out, auto_unbox = TRUE, null = "null"); out })
-    list(gold = file.path(d, "gold.csv"), files = files)
+    list(gold = file.path(d, "gold.csv"), files = files, strategies = st)
   }
-  runs <- c(purrr::map(samples, ~ list(gold = gold_of(.x), files = pred_of(.x))),
+  runs <- c(purrr::map(samples, ~ list(gold = gold_of(.x), files = pred_of(.x), strategies = have(.x))),
             purrr::imap(pools, ~ pool(.y, unname(samples[.x]))))
-  purrr::imap_dfr(runs, ~ score_annotation_strategies(.x$gold, .x$files, strategies) |> mutate(sample = .y)) |>
+  runs <- runs[purrr::map_lgl(runs, ~ any(.x$strategies$family == "Main strategy"))]   # nothing to compare yet
+  purrr::imap_dfr(runs, ~ score_annotation_strategies(.x$gold, .x$files, .x$strategies) |> mutate(sample = .y)) |>
     mutate(sample = factor(sample, names(runs)))
 }

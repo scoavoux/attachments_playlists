@@ -77,15 +77,14 @@ annotation_input_keys <- c(
 annotation_validation_sizes <- c(personal = 1000, friends = 250, editorial = 200, pilot = 50)
 annotation_validation_seed  <- 20261206
 annotation_validation_sheets_r2 <- c("personal_ctl", "friends_ctl", "editorial")   # round-2 sheets
-# Annotation strategies (R/annotation_strategies.R), scored on annotation_eval_set:
-# "search" while tuning; the validation set for the final scoring.
+# Annotation strategies (R/annotation_strategies.R), scored on the search set (tuning: annotation_strategy_scores)
+# and on every validation sample (annotation_validation_scores, the numbers the paper reports).
 # Predictions are FETCHED from S3 (records_w3/playlists_annotations_gold/predictions/)
 # unless annotation_compute is TRUE for their kind: then they are computed
 # (llm: paid API calls, minus those in the answer cache; baseline: a few
 # minutes, embeddings paid; bert: GPU), uploaded, then fetched. "fixed"
 # predictions are only fetched. id = file name, and the name the script writes.
 annotation_compute  <- c(llm = FALSE, baseline = FALSE, bert = FALSE)
-annotation_eval_set <- "search"   # or "validation_personal", "validation_pilot", "validation_personal_ctl", "validation_friends_ctl", "validation_editorial"
 annotation_strategies <- tibble::tribble(
   ~id,                            ~label,                                              ~family,            ~kind,      ~args,
   "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",    "llm",      "run_knn.py --model mistralai/mistral-large-4-0 --prompt playlist_annotation/prompts/joint/v9.txt --batch 50 --effort low --artists --knn 10",
@@ -103,7 +102,7 @@ annotation_strategies <- tibble::tribble(
 annotation_prediction_mapped <- tar_map(
   values = dplyr::select(annotation_strategies, id, kind, args, compute, deps, target),
   names = target, unlist = FALSE,
-  tar_target(annotation_pred, annotation_prediction(id, kind, args, annotation_eval_set, compute, c(annotation_eval_files, annotation_validation_eval_files), deps),
+  tar_target(annotation_pred, annotation_prediction(id, kind, args, "search", compute, annotation_eval_files, deps),
              format = "file", repository = "local")
 )
 annotation_prediction_targets <- list(
@@ -239,7 +238,7 @@ misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
   context_around_like = context_around_like,
   poisson_negbin_files = .(if(use_survey) quote(tbl_poisson_negbin) else NULL),
   annotation_strategy_scores = annotation_strategy_scores,
-  annotation_eval_set = annotation_eval_set,
+  annotation_validation_scores = annotation_validation_scores,
   annotation_intercoder = annotation_intercoder,
   groundtruth_summary = groundtruth_summary,
   editorial_shares = editorial_shares,
@@ -420,14 +419,14 @@ list(
   tar_target(annotation_py_fixed,   "none", format = "rds"),   # fixed predictions run no script
   annotation_prediction_targets,
   tar_target(annotation_strategy_scores, score_annotation_strategies(
-                                      { f <- c(annotation_eval_files, annotation_validation_eval_files); f[basename(f) == paste0("eval_", annotation_eval_set, ".csv")] },
+                                      annotation_eval_files[basename(annotation_eval_files) == "eval_search.csv"],
                                       annotation_strategy_files, annotation_strategies)),
   # every validation sample scored separately and pooled (notes/validation_plan.md); predictions re-fetched from S3 at each run
   tar_target(annotation_validation_pred_files, fetch_validation_predictions(annotation_strategies),
                                     format = "file", repository = "local", cue = tar_cue("always")),
   tar_target(annotation_validation_scores, score_validation_samples(annotation_validation_eval_files,
                                     annotation_validation_pred_files, annotation_strategies)),
-  tar_target(gg_annotation_strategies, plot_annotation_strategies(annotation_strategy_scores, annotation_eval_set),
+  tar_target(gg_annotation_strategies, plot_annotation_strategies(annotation_strategy_scores, "search"),
                                     repository = "local", format = "file"),
   tar_target(groundtruth_file,      { gold_files; "data/groundtruth_reconciliation.csv" },   # downloaded by gold_files
                                     format = "file", repository = "local"),

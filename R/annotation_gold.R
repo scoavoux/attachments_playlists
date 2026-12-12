@@ -73,7 +73,8 @@ build_annotation_dev_set <- function(files){
   first <- base |> apply_decisions(manual) |> set_contested() |> finish()
   corr <- bind_rows(manual, tracklist_corrections(first, read_round1_tracks(files[["round1_tracks"]]), manual))
   dev <- base |> apply_decisions(corr) |> set_contested() |> finish()   # contested codes: not scored
-  attr(dev, "contested") <- contested_codes(base |> apply_decisions(corr))
+  attr(dev, "contested") <- contested_codes(base |> apply_decisions(corr)) |>      # for Samuel: never check titles
+    filter(!title_norm %in% split$title_norm[split$set == "check"])
   attr(dev, "tracklist_corrections") <- nrow(corr) - nrow(manual)
   dev
 }

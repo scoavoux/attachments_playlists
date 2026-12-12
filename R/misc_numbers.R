@@ -32,7 +32,7 @@ subset_slug <- c("all songs" = "all", "3 contexts (as in figures)" = "3ctx",
 
 make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, streams_overview,
                               context_around_like, poisson_negbin_files, annotation_strategy_scores,
-                              annotation_eval_set, annotation_intercoder,
+                              annotation_validation_scores, annotation_intercoder,
                               groundtruth_summary, editorial_shares, editorial_accounts, editorial_misc,
                               genre_div, playlists_socdem,
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
@@ -136,7 +136,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
   }
 
   # Classifier quality: the annotation strategies (R/annotation_strategies.R) on
-  # the hand-coded titles of annotation_eval_set, rules applied. The main strategy
+  # the hand-coded titles of the search set (tuning), rules applied. The main strategy
   # (family "Main strategy" in _targets.R) is also under the name "main", so the
   # quoted numbers follow it when it changes.
   asc <- annotation_strategy_scores %>%
@@ -150,13 +150,29 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
              diff_hi = "paired F1 difference, 95% interval, high")
   add(asc %>% pivot_longer(any_of(names(m_lab)), names_to = "metric") %>% filter(!is.na(value)) %>%
         transmute(name = str_glue("annotation_{slug}_{cat}_{metric}"), value,
-                  description = str_glue("Annotation strategy {label} ({id}), {annotation_eval_set} set, ",
+                  description = str_glue("Annotation strategy {label} ({id}), search set (tuning), ",
                                          "{category}: {m_lab[metric]}")),
       "annotation_strategy_scores (output/annotation_strategies.csv)")
   add(asc %>% filter(cat == "mean") %>%
         transmute(name = str_glue("annotation_{slug}_n_titles"), value = n_titles,
-                  description = str_glue("Annotation strategy {id}: titles scored ({annotation_eval_set} set, predicted by every strategy)")),
+                  description = str_glue("Annotation strategy {id}: titles scored (search set, predicted by every strategy)")),
       "annotation_strategy_scores")
+  # Validation (the numbers the paper reports): every validation sample and the pooled sets
+  # (R/annotation_strategies.R, annotation_validation_samples / _pools), same metrics.
+  # Names: validation_<sample>_<strategy>_<category>_<metric>; the main strategy also as "main".
+  vsc <- annotation_validation_scores %>%
+    mutate(sample = as.character(sample),
+           cat = if_else(str_detect(category, "^Lowest"), "lowest", slugify(category)))
+  vsc <- bind_rows(vsc %>% mutate(slug = slugify(id)),
+                   vsc %>% filter(family == "Main strategy") %>% mutate(slug = "main"))
+  add(vsc %>% pivot_longer(any_of(names(m_lab)), names_to = "metric") %>% filter(!is.na(value)) %>%
+        transmute(name = str_glue("validation_{sample}_{slug}_{cat}_{metric}"), value,
+                  description = str_glue("Validation sample {sample}, {label} ({id}), {category}: {m_lab[metric]}")),
+      "annotation_validation_scores")
+  add(vsc %>% filter(cat == "mean") %>%
+        transmute(name = str_glue("validation_{sample}_{slug}_n_titles"), value = n_titles,
+                  description = str_glue("Validation sample {sample}, {id}: titles scored (predicted by every strategy of that sample)")),
+      "annotation_validation_scores")
   ic_lab <- c(all_agree = "share of titles where the 3 coders agreed", fleiss_kappa = "Fleiss' kappa",
               pair_kappa = "mean pairwise Cohen's kappa", pair_f1 = "mean pairwise F1 (positive agreement)",
               coder_f1 = "mean F1 of a coder against the reconciled gold", overturned = "share of 2-1 votes settled for the minority")
