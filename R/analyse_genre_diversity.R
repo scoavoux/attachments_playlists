@@ -53,7 +53,7 @@
 # restricted to playlists with min_tracks..max_tracks tracks and enough genre
 # coverage (per definition), and size-robust indices are reported (Hurlbert's
 # PIE = probability that two tracks drawn without replacement differ in genre;
-# rarefied genre richness at 10 tracks; Shannon entropy normalised by its
+# rarefied genre richness at rarefy_m tracks (8 = the smallest in-sample N); Shannon entropy normalised by its
 # maximum given size).
 # MAIN measure (PI, 2026-11-18): Hurlbert's PIE, i.e. the size-unbiased version
 # of 1 - HHI (penalises unbalanced genre shares, not only genre counts); reported

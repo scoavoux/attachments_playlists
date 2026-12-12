@@ -36,6 +36,7 @@ tar_source("R")
 # main estimate (see summarise_ltfs_censoring()). PI to confirm.
 censoring_horizons     <- c(6, 12)
 censoring_main_variant <- "fixed_horizon_12m"
+censoring_main_horizon <- as.numeric(sub("^fixed_horizon_(\\d+)m$", "\\1", censoring_main_variant))   # for the figures
 # Genre diversity of playlists: size window and minimum share of tracks with a genre
 genre_div_min_tracks   <- 10L
 genre_div_max_tracks   <- 200L
@@ -301,13 +302,13 @@ list(
   # make_favorites_replayed_file(..., "old") still computes it if needed.
   tar_target(ltfs_summary,         summarise_like_at_first_sight(c(fixed = favorites_replayed_file)),
              repository = "local", format = "file"),
-  tar_target(gg_ltfsight,          plot_like_at_first_sight(favorites_replayed_file, .what = "raw"), 
+  tar_target(gg_ltfsight,          plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "raw"), 
              repository = "local", format = "file"),
-  tar_target(gg_ltfsight_zoomed,   plot_like_at_first_sight(favorites_replayed_file, .what = "raw", .zoomed = TRUE), 
+  tar_target(gg_ltfsight_zoomed,   plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "raw", .zoomed = TRUE), 
              repository = "local", format = "file"),
-  tar_target(gg_ltfsight_dev,      plot_like_at_first_sight(favorites_replayed_file, .what = "by_device"),
+  tar_target(gg_ltfsight_dev,      plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "by_device"),
              repository = "local", format = "file"),
-  tar_target(gg_replay_aft_loved,  plot_replay_after_loved(favorites_replayed_file),
+  tar_target(gg_replay_aft_loved,  plot_replay_after_loved(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon),
              repository = "local", format = "file"),
   # Observation window (global end = export date) and plays by context
   tar_target(streams_overview,     make_streams_overview(streams_users_file)),
@@ -439,7 +440,9 @@ list(
   # local parquet in data/temp/playlist_genres/
   tar_target(playlist_genre_counts_dir, make_playlist_genre_counts(playlists),
                                     format = "file", repository = "local"),
-  tar_target(playlist_genre_diversity, compute_playlist_genre_diversity(playlist_genre_counts_dir)),
+  tar_target(playlist_genre_diversity, compute_playlist_genre_diversity(playlist_genre_counts_dir,
+                                        # the smallest in-sample playlist has this many genred tracks (rarefied richness defined for all)
+                                        rarefy_m = as.integer(ceiling(genre_div_min_tracks * genre_div_min_coverage)))),
   tar_target(genre_div,             summarise_genre_diversity_by_type(playlist_genre_diversity, playlists,
                                                                       min_tracks = genre_div_min_tracks,
                                                                       max_tracks = genre_div_max_tracks,

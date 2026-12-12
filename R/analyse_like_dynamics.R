@@ -390,6 +390,8 @@ lasting_love_survival <- function(never_liked_survival, variant = "fixed_horizon
 plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m",
                               filename = "output/lasting_love.png"){
   set_ggplot_options()
+  h <- str_match(variant, "^fixed_horizon_(\\d+)m$")[, 2]
+  hz <- if(is.na(h)) "until the end of the data" else paste("in the", h, "months after the first play")
   d <- lasting_love_survival(never_liked_survival, variant) %>%
     filter(k <= 100) %>%
     mutate(group = factor(group, levels = c("first_sight", "never_liked"),
@@ -399,9 +401,9 @@ plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m
     geom_point(data = filter(d, k %in% c(1, 2, 5, 10, 20, 50, 100))) +
     scale_x_log10(breaks = c(1, 2, 5, 10, 20, 50, 100)) +
     scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
-    labs(x = "Number of plays in the 12 months after the first play (log scale)",
+    labs(x = str_glue("Number of plays {hz} (log scale)"),
          y = "Share of songs played at least x times", colour = NULL,
-         caption = str_glue("User x song pairs first played at least 12 months before the end of the data. Variant: {variant}.")) +
+         caption = str_glue("User x song pairs{if(is.na(h)) '' else paste0(' first played at least ', h, ' months before the end of the data')}. Variant: {variant}.")) +
     theme(legend.position = "bottom")
   ggsave(filename, gg, width = 8, height = 5)
   filename

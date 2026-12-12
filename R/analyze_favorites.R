@@ -197,18 +197,21 @@ summarise_like_at_first_sight <- function(files, filename = "output/like_at_firs
 
 # Plots: aggregation is done in DuckDB, only count tables come back to R.
 # Same figures as before (counts are passed as weights).
-plot_like_at_first_sight <- function(favorites_replayed_file, 
+# Right-censoring as the quoted numbers (variant fixed_horizon_<H>m of summarise_ltfs_censoring()): songs first
+# played before E - H, liked within H of the first play.
+plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizon_months = 12,
                                      .what = c("raw", "by_device"),
                                      .zoomed = FALSE, .suffix = ""){
   set_ggplot_options()
-  options(scipen = 99)
   .what = .what[1]
-  d <- fr_query(favorites_replayed_file, "
+  H <- horizon_seconds(horizon_months)[[1]]
+  d <- fr_query(favorites_replayed_file, sprintf("
     SELECT context_at_discovery, least(nlisten_at_clicked_love, 500) AS nlisten_at_clicked_love, count(*) AS n
     FROM fr
     WHERE nlisten_at_clicked_love IS NOT NULL 
       AND context_at_discovery IN ('edito', 'organic', 'reco_algo')
-    GROUP BY ALL") %>% 
+      AND ts_first_play <= %.0f AND ts_clicked_love <= ts_first_play + %.0f
+    GROUP BY ALL", as.numeric(window_end) - H, H)) %>% 
     mutate(n = as.numeric(n), nlisten_at_clicked_love = as.integer(nlisten_at_clicked_love),
            context_at_discovery2 = recode_device(context_at_discovery))
   if(.what == "raw"){
@@ -218,14 +221,15 @@ plot_like_at_first_sight <- function(favorites_replayed_file,
         ggplot(aes(nlisten_at_clicked_love, weight = n)) +
         geom_bar() +
 #        scale_y_log10(label = scales::comma, breaks = c(1, 10, 100, 1000, 10000, 100000, 1000000)) +
-        labs(x = "No. play before clicked like button", y = "") +
+        labs(x = "Play rank at the like (1 = liked at first play)", y = "") +
         scale_x_continuous(breaks = 1:10)
     } else if(!.zoomed){
       gg <- d %>% 
         ggplot(aes(nlisten_at_clicked_love, weight = n)) +
         geom_histogram() +
         scale_y_log10(label = scales::comma, breaks = c(1, 10, 100, 1000, 10000, 100000, 1000000)) +
-        labs(x = "No. play before clicked like button", y = "")
+        labs(x = "Play rank at the like (1 = liked at first play)", y = "",
+             caption = "Ranks above 500 are counted at 500.")
     }
   } else if(.what == "by_device"){
     gg <- d %>% 
@@ -236,7 +240,7 @@ plot_like_at_first_sight <- function(favorites_replayed_file,
       filter(nlisten_at_clicked_love < 11) %>% 
       ggplot(aes(nlisten_at_clicked_love, f, fill = context_at_discovery2)) +
         geom_col(position = "dodge") +
-        labs(x = "No. play before clicked like button", y = "", fill = "Context of first play") +
+        labs(x = "Play rank at the like (1 = liked at first play)", y = "", fill = "Context of first play") +
         scale_x_continuous(breaks = 1:10)
   }
   zoomed_char <- ifelse(.zoomed, "zoomed", "unzoomed")
@@ -245,18 +249,20 @@ plot_like_at_first_sight <- function(favorites_replayed_file,
   return(filename)
 }
 
-plot_replay_after_loved <- function(favorites_replayed_file){
+# Same censoring: songs first played before E - H; liked = liked within H; plays within H of the first play.
+plot_replay_after_loved <- function(favorites_replayed_file, window_end, horizon_months = 12){
   set_ggplot_options()
-  d <- fr_query(favorites_replayed_file, "
+  H <- horizon_seconds(horizon_months)[[1]]
+  d <- fr_query(favorites_replayed_file, sprintf("
     SELECT context_at_discovery,
-      CASE WHEN nlisten_at_clicked_love IS NULL THEN 'Never'
+      CASE WHEN nlisten_at_clicked_love IS NULL OR ts_clicked_love > ts_first_play + %2$.0f THEN 'Never'
            WHEN nlisten_at_clicked_love = 1 THEN 'At first sight'
            ELSE 'Later' END AS liked,
-      least(nlisten_after_discovery, 500) AS nlisten_after_discovery,
+      least(nlisten_%3$sm_after_discovery, 500) AS nlisten_after_discovery,
       count(*) AS n
     FROM fr
-    WHERE context_at_discovery IN ('edito', 'organic', 'reco_algo')
-    GROUP BY ALL") %>% 
+    WHERE context_at_discovery IN ('edito', 'organic', 'reco_algo') AND ts_first_play <= %1$.0f
+    GROUP BY ALL", as.numeric(window_end) - H, H, horizon_months)) %>% 
     mutate(n = as.numeric(n),
            liked = factor(liked, levels = c("Never", "At first sight", "Later")),
            context_at_discovery2 = recode_device(context_at_discovery)) %>% 
@@ -267,7 +273,7 @@ plot_replay_after_loved <- function(favorites_replayed_file){
     ggplot(aes(nlisten_after_discovery, f)) +
       geom_col() +
       facet_grid(liked ~ context_at_discovery2, scale="free_y", switch = "y") +
-      labs(x = "Total number of play", y = "Liked...") +
+      labs(x = sprintf("Plays within %d months of the first play", horizon_months), y = "Liked...") +
       theme()
   
   filename <- str_glue("output/replay_after_loved.png")

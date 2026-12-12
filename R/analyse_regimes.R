@@ -371,7 +371,9 @@ make_user_regimes <- function(profiles, playlists_raw, params){
 }
 
 # (b) Clusters, whole window, classified users ------
-regime_cluster_features <- c("share_archive", "share_catalogue", "share_delegated", "fav_share_own0",
+# share_catalogue is left out: the three shares sum to 1, so one is redundant and makes every full-covariance
+# mixture model singular (only diagonal models could fit). Its cluster medians are still reported (centers).
+regime_cluster_features <- c("share_archive", "share_delegated", "fav_share_own0",
                              "log_likes_per_1000", "log_eff_n_pl")
 
 adjusted_rand_index <- function(a, b){

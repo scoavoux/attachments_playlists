@@ -84,7 +84,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
 
   # Observation window, plays by context
   add(transmute(streams_overview, name = paste0("streams_", name), value,
-                description = paste0("Stream extract (respondents, songs, 2018+): ", name,
+                description = paste0("Stream extract (analysis sample, songs, 2018+): ", name,
                                      ifelse(is.na(label), "", paste0(" = ", label)))),
       "streams_overview")
 
