@@ -399,7 +399,7 @@ list(
   tar_target(annotation_validation_final, fetch_validation_final(c("personal", "pilot", annotation_validation_sheets_r2)),
                                     format = "file", repository = "local", cue = tar_cue("always")),
   tar_target(annotation_validation_eval_files, purrr::map_chr(seq_along(annotation_validation_final), function(i){
-                                      sh <- names(annotation_validation_final)[i]
+                                      sh <- sub("^validation_(.*)_coder1_final\\.csv$", "\\1", basename(annotation_validation_final[i]))   # names are lost when a file target is reloaded
                                       write_validation_eval_set(annotation_validation_final[i], annotation_validation_tracks,
                                                                 if(sh %in% annotation_validation_sheets_r2) annotation_validation_sample_round2
                                                                 else annotation_validation_sample, sh) }),
