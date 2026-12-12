@@ -62,7 +62,9 @@ add_playlist_counts <- function(d, playlists, volume_play){
     left_join(np) %>%
     left_join(ap) %>% 
     left_join(volume_play) %>% 
-    mutate(n_playlists = ifelse(is.na(n_playlists), 0, n_playlists))
+    mutate(n_playlists = ifelse(is.na(n_playlists), 0, n_playlists),
+           # no playlist: 0 of each type; playlists but none annotated: unknown (NA)
+           across(starts_with("an_"), ~ ifelse(n_playlists == 0, 0, .x)))
   return(d)
 }
 

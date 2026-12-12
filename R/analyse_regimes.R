@@ -150,17 +150,23 @@ make_context_family_mapping <- function(context_mapping, params, filename = "out
   m
 }
 
-# SQL (over s0, from fr_bucket_loop) adding `source` (as in ctx_annotate_sql,
-# R/analyse_like_dynamics.R, left untouched so that the like-dynamics targets
-# do not rerun) and the three-way `family`. Needs the tables ctxmap, ownpl_u
-# and edids (registered by ctx_family_setup()).
+# SQL (over s0, from fr_bucket_loop) adding `detail` (lumped), `source` and the
+# three-way `family` to each play: the one play classification of the like
+# dynamics, liked listening, played playlists and regimes analyses. Needs the
+# tables ctxmap, ownpl_u and edids (registered by ctx_family_setup()).
+# `source` follows `family` (2026-12-12, Gemini review E2/D2): favourites /
+# own_playlist only when the play counts as archive (not a radio seeded by the
+# user's playlist: that stays algorithmic); a scraped editorial playlist played
+# from a playlist context is editorial.
 ctx_family_annotate_sql <- "
   SELECT s0.uid, s0.ts_listen, s0.song_id, s0.click_loved,
     coalesce(s0.context_4, 'NA') AS context_4,
     coalesce(s0.context_detail, 'NA') AS context_detail,
+    coalesce(m.detail_lumped, '(other values)') AS detail,
     s0.context_id,
-    CASE WHEN o.is_fav AND coalesce(m.own_playlist_allowed, true) THEN 'favourites'
-         WHEN o.pid IS NOT NULL AND coalesce(m.own_playlist_allowed, true) THEN 'own_playlist'
+    CASE WHEN o.is_fav AND coalesce(m.own_playlist_allowed, true) AND coalesce(m.family_if_own_id, 'archive') = 'archive' THEN 'favourites'
+         WHEN o.pid IS NOT NULL AND coalesce(m.own_playlist_allowed, true) AND coalesce(m.family_if_own_id, 'archive') = 'archive' THEN 'own_playlist'
+         WHEN (o.pid IS NULL OR NOT coalesce(m.own_playlist_allowed, true)) AND e.pid IS NOT NULL AND coalesce(m.is_playlist_ctx, false) THEN 'editorial'
          ELSE coalesce(m.source_base, 'other') END AS source,
     CASE WHEN o.pid IS NOT NULL AND coalesce(m.own_playlist_allowed, true) THEN coalesce(m.family_if_own_id, 'archive')
          WHEN e.pid IS NOT NULL THEN coalesce(m.family_if_editorial_id, 'other')
@@ -174,9 +180,9 @@ ctx_family_annotate_sql <- "
 ctx_family_setup <- function(context_family_map, playlists_raw, editorial_ids){
   force(context_family_map); force(playlists_raw); force(editorial_ids)
   function(con){
-    duckdb::duckdb_register(con, "ctxmap_r", select(context_family_map, context_4, context_detail, source_base,
-                                                    own_playlist_allowed, family_base, family_if_own_id,
-                                                    family_if_editorial_id))
+    duckdb::duckdb_register(con, "ctxmap_r", select(context_family_map, context_4, context_detail, detail_lumped, source_base,
+                                                    own_playlist_allowed, is_playlist_ctx, family_base,
+                                                    family_if_own_id, family_if_editorial_id))
     DBI::dbExecute(con, "CREATE TEMP TABLE ctxmap AS SELECT * FROM ctxmap_r")
     duckdb::duckdb_register(con, "ownpl_r", user_playlist_ids(playlists_raw))
     DBI::dbExecute(con, "CREATE TEMP TABLE ownpl_u AS
@@ -455,8 +461,11 @@ summarise_regimes <- function(user_regimes, regimes_clusters, users_playlists, p
     group_by(rule, threshold, denom, is_main, period) %>%
     summarize(n_classified = n(), n_qualify_0 = sum(n_qualify == 0, na.rm = TRUE),
               n_qualify_1 = sum(n_qualify == 1, na.rm = TRUE), n_qualify_2plus = sum(n_qualify >= 2, na.rm = TRUE),
-              n_ties = sum(tie, na.rm = TRUE), .groups = "drop") %>%
-    mutate(share_qualify_2plus = n_qualify_2plus / n_classified)
+              n_ties = sum(tie, na.rm = TRUE), any_threshold = any(!is.na(n_qualify)), .groups = "drop") %>%
+    # rules without a threshold (plurality): qualification is undefined, NA rather than 0
+    mutate(across(c(n_qualify_0, n_qualify_1, n_qualify_2plus), ~ ifelse(any_threshold, .x, NA_real_)),
+           share_qualify_2plus = n_qualify_2plus / n_classified) %>%
+    select(-any_threshold)
   # median features per regime (whole window)
   feats <- c("n_plays", "share_archive", "share_catalogue", "share_delegated", "share_other", "share_fav",
              "share_own_pl", "fav_share_own", "likes_per_1000", "eff_n_pl", "n_pl_ge_N", "n_personal_playlists",
@@ -593,7 +602,7 @@ misc_regimes <- function(regimes_summary, user_regimes, params){
       transmute(name = str_glue("regime_qualif_{rule}_{denom}_n_ties"), value = n_ties,
                 description = str_glue("EXPLORATORY: number of users with a tied dominant share, rule {rule}, denominator {denom} (whole window)")),
     regimes_summary$feature_medians %>% filter(is_main, level == "fine") %>%
-      select(-rule, -threshold, -denom, -is_main, -level) %>%
+      select(-rule, -threshold, -denom, -is_main, -level, -any_of("n_users")) %>%   # n_users is a count, not a median
       pivot_longer(-regime, names_to = "feature") %>%
       transmute(name = str_glue("regime_median_{regime}_{feature}"), value,
                 description = str_glue("{thr}: median of {feature} among users in regime {regime} (whole window)")),

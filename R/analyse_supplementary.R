@@ -42,7 +42,8 @@ compute_descriptive_stats <- function(playlists, users, users_playlists){
     "Max playlists per user incl. favourites (old table)", max(count(playlists, hashed_id)$n)
   )
 
-  # Category shares, per playlist (among playlists annotated on that category)
+  # Category shares, per playlist. One denominator for categories, families and "(no label)": every annotated
+  # playlist (>= 1 category), a missing code counting as no label (as personal_types_long()).
   long <- annotated %>%
     select(playlist_id, all_of(an_cols)) %>%
     pivot_longer(-playlist_id, names_to = "category", values_to = "value") %>%
@@ -51,7 +52,7 @@ compute_descriptive_stats <- function(playlists, users, users_playlists){
   per_cat <- long %>%
     group_by(family, category) %>%
     summarize(n_playlists_with_label = sum(value == 1, na.rm = TRUE),
-              share_of_playlists = mean(value == 1, na.rm = TRUE), .groups = "drop")
+              share_of_playlists = sum(value == 1, na.rm = TRUE) / nrow(annotated), .groups = "drop")
   per_fam <- long %>%
     group_by(playlist_id, family) %>%
     summarize(any = any(value == 1, na.rm = TRUE), .groups = "drop") %>%

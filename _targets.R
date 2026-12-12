@@ -509,7 +509,7 @@ list(
                                     repository = "local"),
 
   # Dynamics of the like: selection-artifact check (A) and sources of replays (B)
-  tar_target(like_dynamics,         make_like_dynamics(streams_ctx_file, context_mapping, playlists_raw,
+  tar_target(like_dynamics,         make_like_dynamics(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file,
                                                        get_window_end(streams_overview),
                                                        horizons_months = censoring_horizons,
                                                        max_rank = hazard_max_rank),
@@ -535,7 +535,7 @@ list(
   # Share of listening going to liked songs (D, R/analyse_like_dynamics.R):
   # per user, plays and distinct songs of liked songs, then medians, quartiles
   # and pooled shares (output/liked_listening_share.csv). Reuses streams_ctx_file.
-  tar_target(liked_listening,       make_liked_listening(streams_ctx_file, context_mapping, playlists_raw, favorites,
+  tar_target(liked_listening,       make_liked_listening(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file, favorites,
                                                          get_window_end(streams_overview),
                                                          horizons_months = censoring_horizons),
                                     format = "rds", repository = "local"),

@@ -102,8 +102,10 @@ summarise_liked_share_by_type <- function(playlists, playlist_membership_file, f
                                           filename = "output/playlist_types_liked_share.csv"){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
-  duckdb::duckdb_register(con, "types", personal_types_long(playlists) %>% filter(value == 1) %>%
-                            select(hashed_id, pid, category))
+  ptl <- personal_types_long(playlists)
+  duckdb::duckdb_register(con, "types", ptl %>% filter(value == 1) %>% select(hashed_id, pid, category))
+  # every annotated personal playlist, with or without a label (for the "all" row)
+  duckdb::duckdb_register(con, "ann", ptl %>% distinct(hashed_id, pid))
   duckdb::duckdb_register(con, "fav", favorites %>% filter(item_type == "song") %>%
                             transmute(hashed_id, song_id = as.numeric(item_id)) %>% distinct())
   per_pl <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
@@ -112,7 +114,7 @@ summarise_liked_share_by_type <- function(playlists, playlist_membership_file, f
     SELECT m.hashed_id, m.pid, CAST(count(*) AS DOUBLE) AS n_tracks,
       CAST(count(f.song_id) AS DOUBLE) AS n_liked
     FROM m LEFT JOIN f ON m.hashed_id = f.hashed_id AND m.song_id = f.song_id
-    WHERE m.pid IN (SELECT pid FROM types)
+    SEMI JOIN ann a ON m.hashed_id = a.hashed_id AND m.pid = a.pid
     GROUP BY m.hashed_id, m.pid", playlist_membership_file)))
   d <- per_pl %>% inner_join(DBI::dbGetQuery(con, "SELECT * FROM types"), by = c("hashed_id", "pid")) %>%
     mutate(family = family_short[as.character(recode_playlists(category, .what = "large_cat"))],

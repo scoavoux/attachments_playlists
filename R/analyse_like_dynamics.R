@@ -21,7 +21,10 @@
 #  1. favourites   : context_id = the user's favourites playlist, or the
 #                    detailed context matches rules$favourites;
 #  2. own_playlist : context_id = another playlist of the user;
-#  then, for the other plays, from (context_4, detailed context):
+#     (1 and 2 only when the play is "archive" in the regimes' family: a radio
+#     seeded by the user's playlist stays algorithmic; since 2026-12-12)
+#  then, for the other plays: a scraped Deezer editorial playlist played from a
+#  playlist context is editorial; otherwise, from (context_4, detailed context):
 #  5. algorithmic  : context_4 = reco_algo, or detail matches rules$algorithmic;
 #  6. editorial    : context_4 = edito, or detail matches rules$editorial (tested last);
 #  4. search       : detail matches rules$search;
@@ -194,33 +197,7 @@ assign_context_sources <- function(d, rules, own_playlist_detail_pattern = NULL,
     select(-n_detail, -detail_rank)
 }
 
-# SQL (over s0, from fr_bucket_loop) adding `detail` (lumped) and `source` to
-# each play. Needs the tables ctxmap and ownpl_u (registered by
-# ctx_setup()).
-ctx_annotate_sql <- "
-  SELECT s0.uid, s0.ts_listen, s0.song_id, s0.click_loved,
-    coalesce(s0.context_4, 'NA') AS context_4,
-    coalesce(m.detail_lumped, '(other values)') AS detail,
-    s0.context_id,
-    CASE WHEN o.is_fav AND coalesce(m.own_playlist_allowed, true) THEN 'favourites'
-         WHEN o.pid IS NOT NULL AND coalesce(m.own_playlist_allowed, true) THEN 'own_playlist'
-         ELSE coalesce(m.source_base, 'other') END AS source
-  FROM s0
-  LEFT JOIN ctxmap m ON coalesce(s0.context_4, 'NA') = m.context_4
-                    AND coalesce(s0.context_detail, 'NA') = m.context_detail
-  LEFT JOIN ownpl_u o ON s0.uid = o.uid AND s0.context_id = o.pid"
-
-ctx_setup <- function(context_mapping, playlists_raw){
-  force(context_mapping); force(playlists_raw)
-  function(con){
-    duckdb::duckdb_register(con, "ctxmap_r", select(context_mapping, context_4, context_detail, detail_lumped,
-                                                    source_base, own_playlist_allowed))
-    DBI::dbExecute(con, "CREATE TEMP TABLE ctxmap AS SELECT * FROM ctxmap_r")
-    duckdb::duckdb_register(con, "ownpl_r", user_playlist_ids(playlists_raw))
-    DBI::dbExecute(con, "CREATE TEMP TABLE ownpl_u AS
-      SELECT uid.uid, o.pid, o.is_fav FROM ownpl_r o JOIN uid USING (hashed_id)")
-  }
-}
+# Plays are classified by ctx_family_annotate_sql / ctx_family_setup() (R/analyse_regimes.R).
 
 # Dynamics of the like (one pass over the extract) ------
 # Left-censoring fix as in make_favorites_replayed_file(logic = "fixed"):
@@ -235,7 +212,7 @@ ctx_setup <- function(context_mapping, playlists_raw){
 #    at / after the like, never_liked), context_4, detail, source;
 #  - pairs: n_pairs by variant, like_group, n_plays_pair (capped at 200).
 # Everything in Tasks A and B is derived from these two tables.
-make_like_dynamics <- function(streams_ctx_file, context_mapping, playlists_raw, window_end,
+make_like_dynamics <- function(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file, window_end,
                                horizons_months = c(6, 12), max_rank = 20L,
                                n_buckets = 32, user_subset = NULL){
   E <- as.numeric(window_end)
@@ -243,8 +220,9 @@ make_like_dynamics <- function(streams_ctx_file, context_mapping, playlists_raw,
   variants <- c(list(none = NULL), as.list(setNames(hz, paste0("fixed_horizon_", names(hz), "m"))))
   res <- fr_bucket_loop(streams_ctx_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
-                        setup = ctx_setup(context_mapping, playlists_raw),
-                        annotate_sql = ctx_annotate_sql,
+                        setup = ctx_family_setup(context_family_map, playlists_raw,
+                                                 read_editorial_playlist_ids(editorial_raw_file)),
+                        annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){
     DBI::dbExecute(con, "DROP TABLE IF EXISTS p; DROP TABLE IF EXISTS pl;")
     DBI::dbExecute(con, sprintf("
@@ -595,7 +573,7 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
 
 liked_definitions <- c("fav", "click_ever", "click_after", "fav_or_click")
 
-make_liked_listening <- function(streams_file, context_mapping, playlists_raw, favorites, window_end,
+make_liked_listening <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file, favorites, window_end,
                                  horizons_months = c(6, 12), n_buckets = 32, user_subset = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
@@ -604,7 +582,7 @@ make_liked_listening <- function(streams_file, context_mapping, playlists_raw, f
   fav <- favorites %>% filter(item_type == "song") %>%
     transmute(hashed_id, song_id = suppressWarnings(as.numeric(as.character(item_id)))) %>%
     filter(!is.na(song_id)) %>% distinct()
-  setup_ctx <- ctx_setup(context_mapping, playlists_raw)
+  setup_ctx <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
   setup <- function(con){
     setup_ctx(con)
     duckdb::duckdb_register(con, "fav_r", fav)
@@ -618,7 +596,7 @@ make_liked_listening <- function(streams_file, context_mapping, playlists_raw, f
       CAST(count(DISTINCT song_id) FILTER (WHERE %1$s) AS DOUBLE) AS n_songs_%2$s", f, d)), collapse = ",")
   res <- fr_bucket_loop(streams_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
-                        setup = setup, annotate_sql = ctx_annotate_sql,
+                        setup = setup, annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){
     DBI::dbExecute(con, "DROP TABLE IF EXISTS p; DROP TABLE IF EXISTS pl;")
     # all plays (the left-censoring selection is the flag is_kept below, the
@@ -679,7 +657,11 @@ summarise_liked_listening <- function(liked_listening, min_plays = 100,
   long <- bind_rows(lapply(liked_definitions, function(d)
     u %>% transmute(variant, uid, dim, level, n_plays, n_songs, definition = d,
                     n_plays_liked = .data[[paste0("n_plays_", d)]],
-                    n_songs_liked = .data[[paste0("n_songs_", d)]])))
+                    n_songs_liked = .data[[paste0("n_songs_", d)]],
+                    # songs never liked: for click_after, the complement of click_ever (a liked song's plays
+                    # before its like are not "liked plays", but the song is not a never-liked song either)
+                    n_plays_ever = .data[[paste0("n_plays_", if(d == "click_after") "click_ever" else d)]],
+                    n_songs_ever = .data[[paste0("n_songs_", if(d == "click_after") "click_ever" else d)]])))
   q <- function(x, p) if(length(x)) unname(quantile(x, p, na.rm = TRUE)) else NA_real_
   res <- long %>%
     mutate(share_plays = n_plays_liked / n_plays,
@@ -691,7 +673,7 @@ summarise_liked_listening <- function(liked_listening, min_plays = 100,
       pooled_share_plays = sum(n_plays_liked) / sum(n_plays),
       pooled_share_songs = sum(n_songs_liked) / sum(n_songs),
       plays_per_song_liked = sum(n_plays_liked) / sum(n_songs_liked),
-      plays_per_song_not_liked = (sum(n_plays) - sum(n_plays_liked)) / (sum(n_songs) - sum(n_songs_liked)),
+      plays_per_song_not_liked = (sum(n_plays) - sum(n_plays_ever)) / (sum(n_songs) - sum(n_songs_ever)),
       across(c(share_plays, share_songs),
              list(mean = ~mean(.x[n_plays >= min_plays], na.rm = TRUE),
                   p10 = ~q(.x[n_plays >= min_plays], .1), p25 = ~q(.x[n_plays >= min_plays], .25),
@@ -702,7 +684,7 @@ summarise_liked_listening <- function(liked_listening, min_plays = 100,
       .groups = "drop") %>%
     mutate(min_plays = min_plays,
            # songs (3) for click_after = songs replayed after the like
-           note = ifelse(definition == "click_after", "liked = plays strictly after the like play; songs = replayed after the like", NA_character_)) %>%
+           note = ifelse(definition == "click_after", "liked = plays strictly after the like play; songs = replayed after the like; not liked = songs never liked", NA_character_)) %>%
     arrange(variant, definition, dim, level)
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)

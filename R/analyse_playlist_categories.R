@@ -49,7 +49,7 @@ plot_pl_annotations <- function(users_playlists){
   gg <- d %>%  ggplot(aes(m, name, fill = name)) +
      geom_col() +
      facet_wrap(~cat, nrow=3, scales = "free_y") +
-     labs(x = "Average share of playlists", y="", fill = "") +
+     labs(x = "Average per-user share of labels", y="", fill = "") +
      scale_fill_brewer(palette = "Set1")
   
   filename <- str_glue("output/playlist_annotations_desc.png")
@@ -80,7 +80,7 @@ plot_pl_annotations_bysocdem <- function(users_playlists){
     ggplot(aes(m, socdem_value, fill = category)) +
       geom_col() +
       facet_grid(socdem~large_cat, scale = "free_y", space = "free_y") +
-      labs(x = "Average share of playlists", y = "", fill = "") +
+      labs(x = "Average per-user share of labels", y = "", fill = "") +
       scale_fill_brewer(palette = "Set1")
 
   filename <- str_glue("output/playlist_annotations_by_socdem.png")

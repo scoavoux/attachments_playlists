@@ -360,8 +360,9 @@ summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlist
       share_in_sample = mean(d$in_sample),
       share_tracks_in_song_table = s(d$n_tracks_in_song_table) / s(d$n_tracks),
       share_tracks_with_genre = s(d$n_tracks_with_genre) / s(d$n_tracks),
-      # source shares, among tracks with a genre under the main definition / the
-      # full chain song > album_items > album_deezer > artist / the old definition
+      # source shares, among ALL tracks (not only those with a genre), under the main
+      # definition / the full chain song > album_items > album_deezer > artist; the
+      # *_old shares divide by the tracks with an album or artist genre
       share_src_main_song = s(d$n_src_main_song) / s(d$n_tracks),
       share_src_main_album_items = s(d$n_src_main_album_items) / s(d$n_tracks),
       share_src_main_artist_items = s(d$n_src_main_artist_items) / s(d$n_tracks),
