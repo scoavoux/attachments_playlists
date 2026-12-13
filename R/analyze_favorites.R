@@ -2,7 +2,8 @@
 # For each (user, song): number of plays, context of the first play, rank of the
 # play at which the like button was first clicked, and number of plays after
 # (and excluding) that like. Computed in DuckDB with window functions over the
-# local stream extract (see make_streams_users_file()).
+# stream extract on S3 (make_streams_file(), R/s3_tables.R). The result is also a
+# folder of parquet files on S3 (`path`).
 #
 # Left-censoring: we only observe plays from 2018 on, so a song "discovered"
 # early in a user's history may in fact have been played before. We use the
@@ -15,13 +16,10 @@
 #    post-year-1 play is wrongly treated as its discovery.
 # 1 year = lubridate::duration(1, "year") = 365.25 days = 31557600 seconds.
 make_favorites_replayed_file <- function(streams_file, logic = c("fixed", "old"),
-                                         path = NULL, user_subset = NULL,
-                                         n_buckets = 32,
+                                         path, user_subset = NULL,
                                          horizons_months = c(6, 12)){
   logic <- match.arg(logic)
-  if(is.null(path)) path <- str_glue("data/temp/favorites_replayed_{logic}")
-  unlink(path, recursive = TRUE)
-  dir.create(path, recursive = TRUE, showWarnings = FALSE)
+  clear_table(path)
   # Right-censoring (end of the observation window): besides the play counts
   # over the whole window, we store the timestamps of the first play and of the
   # like, and play counts within fixed horizons (in months) after the first
@@ -34,7 +32,7 @@ make_favorites_replayed_file <- function(streams_file, logic = c("fixed", "old")
             CASE WHEN max(scl) > 0 THEN
               CAST(sum(CASE WHEN scl > 0 AND ts_listen <= ts_like_w + %1$.0f THEN 1 ELSE 0 END) - 1 AS INTEGER) END
               AS nlisten_%2$sm_after_clicked_love,", sec, h)), collapse = "")
-  fr_bucket_loop(streams_file, logic, n_buckets = n_buckets, user_subset = user_subset,
+  fr_bucket_loop(streams_file, logic, user_subset = user_subset,
                  fun = function(con, kept, b){
     DBI::dbExecute(con, sprintf("
       COPY (
@@ -66,7 +64,7 @@ make_favorites_replayed_file <- function(streams_file, logic = c("fixed", "old")
       ) TO '%s' (FORMAT parquet, COMPRESSION zstd)", kept, hz_sql,
       file.path(path, sprintf("bucket_%02d.parquet", b))))
   })
-  return(as.character(path))
+  table_ref(path)
 }
 
 # Horizons in months -> seconds (1 year = 365.25 days, as lubridate), named by month
@@ -94,7 +92,8 @@ fr_kept_sql <- function(logic = c("fixed", "old")){
   }
 }
 
-# Shared bucket loop over users of the local stream extract. For each bucket b,
+# Shared bucket loop over users of the stream extract (on S3, split by bucket of
+# users: only the files of the bucket are read). For each bucket b,
 # creates the temp tables `s` (plays of the bucket's users, integer uid) and
 # `uf` (user first play), then calls fun(con, kept_sql, b). Returns the list of
 # fun() results.
@@ -109,12 +108,13 @@ fr_kept_sql <- function(logic = c("fixed", "old")){
 #    register lookup tables keyed by uid);
 #  - annotate_sql: a SELECT over `s0` (the raw bucket table, with uid) whose
 #    result becomes `s` (e.g. to add the source of each play).
-fr_bucket_loop <- function(streams_file, logic, fun, n_buckets = 32, user_subset = NULL,
+fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
                            extra_cols = character(), setup = NULL, annotate_sql = NULL){
   # Low budget: this runs on a 14 GB laptop with ~3 GB free; DuckDB spills
   # the window sorts to temp_directory.
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  set_s3_options(con)
   subset_sql <- ""
   if(!is.null(user_subset)){
     duckdb::duckdb_register(con, "user_subset", tibble::tibble(hashed_id = user_subset))
@@ -122,26 +122,27 @@ fr_bucket_loop <- function(streams_file, logic, fun, n_buckets = 32, user_subset
   }
   DBI::dbExecute(con, sprintf("
     CREATE TEMP TABLE uid AS
-    SELECT hashed_id, CAST(row_number() OVER (ORDER BY hashed_id) AS INTEGER) AS uid
-    FROM (SELECT DISTINCT hashed_id FROM read_parquet('%s/*.parquet') %s)", streams_file, subset_sql))
+    SELECT hashed_id, CAST(uid AS INTEGER) AS uid FROM %s %s", streams_users_sql(streams_file), subset_sql))
   if(!is.null(setup)) setup(con)
   kept <- fr_kept_sql(logic)
   cols <- paste0("s.", c("ts_listen", "song_id", "click_loved", "context_4", extra_cols), collapse = ", ")
-  out <- vector("list", n_buckets)
-  for(b in seq_len(n_buckets) - 1){
+  buckets <- streams_buckets(con, streams_file)
+  out <- vector("list", length(buckets))
+  for(i in seq_along(buckets)){
+    b <- buckets[i]
     DBI::dbExecute(con, "DROP TABLE IF EXISTS s; DROP TABLE IF EXISTS s0; DROP TABLE IF EXISTS uf;")
     DBI::dbExecute(con, sprintf("
       CREATE TEMP TABLE %s AS
       SELECT uid.uid, %s
-      FROM read_parquet('%s/*.parquet') s JOIN uid USING (hashed_id)
-      WHERE uid.uid %% %d = %d", ifelse(is.null(annotate_sql), "s", "s0"), cols, streams_file, n_buckets, b))
+      FROM %s s JOIN uid USING (hashed_id)
+      WHERE s.bucket = %d", ifelse(is.null(annotate_sql), "s", "s0"), cols, streams_plays_sql(streams_file), b))
     if(!is.null(annotate_sql)){
       DBI::dbExecute(con, paste("CREATE TEMP TABLE s AS", annotate_sql))
       DBI::dbExecute(con, "DROP TABLE s0")
     }
     DBI::dbExecute(con, "
       CREATE TEMP TABLE uf AS SELECT uid, min(ts_listen) AS user_first FROM s GROUP BY uid")
-    out[[b + 1]] <- fun(con, kept, b)
+    out[[i]] <- fun(con, kept, b)
   }
   out
 }
@@ -154,6 +155,7 @@ fr_glob <- function(dir) paste0(dir, "/*.parquet")
 fr_query <- function(dir, sql){
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  set_s3_options(con)
   DBI::dbExecute(con, sprintf("CREATE VIEW fr AS SELECT * FROM read_parquet('%s')", fr_glob(dir)))
   tibble::as_tibble(DBI::dbGetQuery(con, sql))
 }
@@ -282,14 +284,15 @@ plot_replay_after_loved <- function(favorites_replayed_file, window_end, horizon
 }
 
 # Observation window and context of plays ------
-# Overview of the local stream extract: window start/end (epoch seconds and
+# Overview of the stream extract: window start/end (epoch seconds and
 # dates), number of plays and users, share of plays by context_4. The window
 # end is global (the date of the data export, the same for all users): it is
 # used for the right-censoring corrections below.
 make_streams_overview <- function(streams_file){
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
-  g <- sprintf("read_parquet('%s/*.parquet')", streams_file)
+  set_s3_options(con)
+  g <- streams_plays_sql(streams_file)
   a <- DBI::dbGetQuery(con, sprintf("
     SELECT CAST(min(ts_listen) AS DOUBLE) AS window_start_ts, CAST(max(ts_listen) AS DOUBLE) AS window_end_ts,
       CAST(count(*) AS DOUBLE) AS n_plays, CAST(count(DISTINCT hashed_id) AS DOUBLE) AS n_users,
@@ -400,8 +403,8 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
 # -max_rel to +max_rel; 0 = the play at which the like was clicked), separately
 # for likes at first sight and later likes. Used for "after the like, the song
 # leaves the algorithm" (share of recommended plays before vs after the like).
-make_context_around_like <- function(streams_file, max_rel = 10L, n_buckets = 32, user_subset = NULL){
-  res <- fr_bucket_loop(streams_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
+make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = NULL){
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         fun = function(con, kept, b){
     DBI::dbGetQuery(con, sprintf("
       WITH kept AS (%s),

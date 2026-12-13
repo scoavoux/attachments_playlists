@@ -6,7 +6,7 @@
 #    files carry a DETAILED context column and a CONTEXT ID column (id of the
 #    playlist, album, artist... the play came from). Their names are unknown:
 #    `stream_context_cols` gives candidate names, the first one present in a
-#    file is used. make_streams_ctx_file() stops with the list of available
+#    file is used. make_streams_file() stops with the list of available
 #    columns if none is found. Run `tar_make(streams_schema)` first (reads only
 #    the parquet footers, a few MB) and check `tar_read(streams_schema)`.
 #  - For plays from a playlist, context_id = the playlist_id of the playlists
@@ -74,53 +74,7 @@ resolve_stream_context_cols <- function(streams_schema, stream_context_cols){
   })
 }
 
-# Local extract with the detailed context ------
-# Same rows as make_streams_users_file() (sample users, is_listened = 1, songs,
-# 2018+), plus context_detail and context_id (normalised strings). Kept as a
-# separate extract so that the existing targets do not depend on the guessed
-# column names. Users are taken from the existing local extract (no
-# download of the `users` target).
-make_streams_ctx_file <- function(streaming_data_files, streams_users_file, streams_schema,
-                                  stream_context_cols, path = "data/temp/streams_ctx", max_attempts = 3){
-  colmap <- resolve_stream_context_cols(streams_schema, stream_context_cols)
-  keys <- streaming_data_files$Key
-  miss <- setdiff(keys, colmap$key)
-  if(length(miss)) stop("streams_schema does not cover: ", paste(miss, collapse = ", "), " (rerun streams_schema)")
-  message("Stream context columns used:\n",
-          paste(utils::capture.output(print(dplyr::count(colmap, detail, id))), collapse = "\n"))
-  unlink(path, recursive = TRUE)
-  dir.create(path, recursive = TRUE, showWarnings = FALSE)
-  for(i in seq_along(keys)){
-    cm <- colmap[colmap$key == keys[i], ]
-    is_long <- stringr::str_detect(keys[i], "streams_long")
-    out <- file.path(path, sprintf("part_%02d.parquet", i))
-    sql <- sprintf("
-      COPY (
-        SELECT hashed_id, ts_listen, %s, click_loved, CAST(context_4 AS VARCHAR) AS context_4,
-          CAST(\"%s\" AS VARCHAR) AS context_detail,
-          coalesce(CAST(TRY_CAST(\"%s\" AS BIGINT) AS VARCHAR), CAST(\"%s\" AS VARCHAR)) AS context_id
-        FROM read_parquet('%s')
-        WHERE is_listened = 1 AND ts_listen >= 1514764800 %s
-          AND hashed_id IN (SELECT hashed_id FROM u)
-      ) TO '%s' (FORMAT parquet, COMPRESSION zstd)",
-      ifelse(is_long, "song_id", "media_id AS song_id"), cm$detail, cm$id, cm$id,
-      s3_uri(keys[i]), ifelse(is_long, "", "AND media_type = 'song'"), out)
-    for(attempt in seq_len(max_attempts)){
-      ok <- tryCatch({
-        con <- duck_connect()
-        DBI::dbExecute(con, "SET http_timeout = 60000; SET http_retries = 5;")
-        DBI::dbExecute(con, sprintf("CREATE TEMP TABLE u AS SELECT DISTINCT hashed_id FROM read_parquet('%s/*.parquet')",
-                                    streams_users_file))
-        DBI::dbExecute(con, sql)
-        TRUE
-      }, error = function(e){ message("Attempt ", attempt, " failed for ", keys[i], ": ", conditionMessage(e)); FALSE },
-      finally = try(DBI::dbDisconnect(con, shutdown = TRUE), silent = TRUE))
-      if(ok) break
-      if(attempt == max_attempts) stop("Could not extract ", keys[i])
-    }
-  }
-  path
-}
+# The extract itself: make_streams_file() (R/s3_tables.R).
 
 # The user's playlists (incl. favourites), ids normalised as strings
 user_playlist_ids <- function(playlists_raw){
@@ -147,10 +101,11 @@ normid_r <- function(x){
 # make_context_family_mapping() (R/analyse_regimes.R), which adds the
 # three-way family (archive / catalogue / delegated / other) of each pair; it
 # is written here only if a filename is given.
-make_context_mapping <- function(streams_ctx_file, playlists_raw, rules, own_playlist_detail_pattern = NULL,
+make_context_mapping <- function(streams_file, playlists_raw, rules, own_playlist_detail_pattern = NULL,
                                  max_levels = 40L, filename = NULL){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  set_s3_options(con)
   duckdb::duckdb_register(con, "ownpl", user_playlist_ids(playlists_raw))
   d <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
     SELECT coalesce(s.context_4, 'NA') AS context_4, coalesce(s.context_detail, 'NA') AS context_detail,
@@ -161,9 +116,9 @@ make_context_mapping <- function(streams_ctx_file, playlists_raw, rules, own_pla
       CAST(approx_count_distinct(s.context_id) AS DOUBLE) AS n_distinct_context_id,
       CAST(count(*) FILTER (WHERE o.is_fav) AS DOUBLE) AS n_id_is_favourites,
       CAST(count(*) FILTER (WHERE NOT o.is_fav) AS DOUBLE) AS n_id_is_own_playlist
-    FROM read_parquet('%s/*.parquet') s
+    FROM %s s
     LEFT JOIN ownpl o ON s.hashed_id = o.hashed_id AND s.context_id = o.pid
-    GROUP BY ALL", streams_ctx_file)))
+    GROUP BY ALL", streams_plays_sql(streams_file))))
   m <- assign_context_sources(d, rules, own_playlist_detail_pattern, max_levels)
   if(!is.null(filename)){
     dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
@@ -212,13 +167,13 @@ assign_context_sources <- function(d, rules, own_playlist_detail_pattern = NULL,
 #    at / after the like, never_liked), context_4, detail, source;
 #  - pairs: n_pairs by variant, like_group, n_plays_pair (capped at 200).
 # Everything in Tasks A and B is derived from these two tables.
-make_like_dynamics <- function(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file, window_end,
+make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file, window_end,
                                horizons_months = c(6, 12), max_rank = 20L,
-                               n_buckets = 32, user_subset = NULL){
+                               user_subset = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   variants <- c(list(none = NULL), as.list(setNames(hz, paste0("fixed_horizon_", names(hz), "m"))))
-  res <- fr_bucket_loop(streams_ctx_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = ctx_family_setup(context_family_map, playlists_raw,
                                                  read_editorial_playlist_ids(editorial_raw_file)),
@@ -569,14 +524,14 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
 #                   liked = liked within H). censoring_main_variant is the
 #                   main population for click_ever / click_after.
 #
-# Input: streams_ctx_file.
+# Input: streams_file.
 # Returns a list: users (one row per variant x user x dim x level: counts of
 # plays and songs, total and liked by definition).
 
 liked_definitions <- c("fav", "click_ever", "click_after", "fav_or_click")
 
 make_liked_listening <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file, favorites, window_end,
-                                 horizons_months = c(6, 12), n_buckets = 32, user_subset = NULL){
+                                 horizons_months = c(6, 12), user_subset = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   variants <- c(list(all_plays = NULL, none = NULL),
@@ -593,10 +548,13 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
   }
   flags <- c(fav = "is_fav", click_ever = "LH IS NOT NULL", click_after = "n > LH",
              fav_or_click = "(is_fav OR LH IS NOT NULL)")
-  agg_sql <- paste(purrr::imap_chr(flags, function(f, d) sprintf("
-      CAST(count(*) FILTER (WHERE %1$s) AS DOUBLE) AS n_plays_%2$s,
-      CAST(count(DISTINCT song_id) FILTER (WHERE %1$s) AS DOUBLE) AS n_songs_%2$s", f, d)), collapse = ",")
-  res <- fr_bucket_loop(streams_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
+  # Plays are first counted by user x song x context, then by user x song within each dimension, so that songs are
+  # counted as rows: no count(DISTINCT), whose five hash tables x three groupings filled the disk of the server.
+  each <- function(sql) paste(purrr::imap_chr(flags, function(f, d) gsub("{d}", d, gsub("{flag}", f, sql, fixed = TRUE), fixed = TRUE)), collapse = ", ")
+  by_context_sql <- each("count(*) FILTER (WHERE {flag}) AS n_{d}")
+  by_song_sql    <- each("sum(n_{d}) AS n_{d}")
+  by_user_sql    <- each("CAST(sum(n_{d}) AS DOUBLE) AS n_plays_{d}, CAST(count(*) FILTER (WHERE n_{d} > 0) AS DOUBLE) AS n_songs_{d}")
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup, annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){
@@ -618,6 +576,7 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
             FROM p GROUP BY uid, song_id) q
       JOIN uf USING (uid)
       LEFT JOIN fav_u f ON q.uid = f.uid AND q.song_id = f.song_id")
+    DBI::dbExecute(con, "DROP TABLE s") # p holds all that is needed: frees memory and temp space
     users <- purrr::imap(variants, function(H, v){
       if(v == "all_plays"){
         lh <- "pl.L"; where <- "TRUE"
@@ -631,16 +590,22 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
         WITH pv AS (
           SELECT p.uid, p.song_id, p.n, p.context_4, p.source, pl.is_fav, %s AS LH
           FROM p JOIN pl USING (uid, song_id)
-          WHERE %s)
-        SELECT '%s' AS variant, uid,
-          CASE WHEN GROUPING(context_4) = 0 THEN 'context_4' WHEN GROUPING(source) = 0 THEN 'source' ELSE 'all' END AS dim,
-          CASE WHEN GROUPING(context_4) = 0 THEN context_4 WHEN GROUPING(source) = 0 THEN source ELSE 'all' END AS level,
-          CAST(count(*) AS DOUBLE) AS n_plays,
-          CAST(count(DISTINCT song_id) AS DOUBLE) AS n_songs,
-          %s
-        FROM pv
-        GROUP BY GROUPING SETS ((uid), (uid, context_4), (uid, source))", lh, where, v, agg_sql))
+          WHERE %s),
+        by_context AS (
+          SELECT uid, song_id, context_4, source, count(*) AS n_all, %s
+          FROM pv GROUP BY uid, song_id, context_4, source),
+        by_song AS (
+          SELECT uid, song_id,
+            CASE WHEN GROUPING(context_4) = 0 THEN 'context_4' WHEN GROUPING(source) = 0 THEN 'source' ELSE 'all' END AS dim,
+            CASE WHEN GROUPING(context_4) = 0 THEN context_4 WHEN GROUPING(source) = 0 THEN source ELSE 'all' END AS level,
+            sum(n_all) AS n_all, %s
+          FROM by_context
+          GROUP BY GROUPING SETS ((uid, song_id), (uid, song_id, context_4), (uid, song_id, source)))
+        SELECT '%s' AS variant, uid, dim, level,
+          CAST(sum(n_all) AS DOUBLE) AS n_plays, CAST(count(*) AS DOUBLE) AS n_songs, %s
+        FROM by_song GROUP BY uid, dim, level", lh, where, by_context_sql, by_song_sql, v, by_user_sql))
     }) %>% bind_rows()
+    DBI::dbExecute(con, "DROP TABLE p; DROP TABLE pl;") # before the next bucket is loaded
     users
   })
   # uid is bucket-local but unique over the whole run (fr_bucket_loop numbers

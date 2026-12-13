@@ -161,8 +161,8 @@ plot_liked_share_by_type <- function(liked_share, filename = "output/playlist_ty
 #    that is neither the user's nor a scraped editorial playlist; see
 #    R/analyse_regimes.R, rule d), as in the regimes analysis.
 # Only aggregates by public playlist id leave the bucket loop.
-make_played_playlists <- function(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file,
-                                  n_buckets = 32, user_subset = NULL){
+make_played_playlists <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file,
+                                  user_subset = NULL){
   setup0 <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
   setup <- function(con){
     setup0(con)
@@ -170,7 +170,7 @@ make_played_playlists <- function(streams_ctx_file, context_family_map, playlist
                               distinct(context_4, context_detail))
     DBI::dbExecute(con, "CREATE TEMP TABLE plctx AS SELECT * FROM plctx_r")
   }
-  res <- fr_bucket_loop(streams_ctx_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup, annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){

@@ -194,8 +194,8 @@ ctx_family_setup <- function(context_family_map, playlists_raw, editorial_ids){
 
 # Play profiles per user and year (one pass over the detailed-context extract,
 # all plays, no censoring) ------
-make_user_play_profiles <- function(streams_ctx_file, context_family_map, playlists_raw, playlist_membership_file,
-                                    editorial_raw_file, n_buckets = 32, user_subset = NULL){
+make_user_play_profiles <- function(streams_file, context_family_map, playlists_raw, playlist_membership_file,
+                                    editorial_raw_file, user_subset = NULL){
   mem <- sprintf("read_parquet('%s/*.parquet')", playlist_membership_file)
   setup0 <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
   setup <- function(con){
@@ -203,7 +203,7 @@ make_user_play_profiles <- function(streams_ctx_file, context_family_map, playli
     DBI::dbExecute(con, sprintf("CREATE TEMP TABLE mem AS
       SELECT uid.uid, m.pid, m.is_fav, m.song_id FROM %s m JOIN uid USING (hashed_id)", mem))
   }
-  res <- fr_bucket_loop(streams_ctx_file, "fixed", n_buckets = n_buckets, user_subset = user_subset,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup, annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){

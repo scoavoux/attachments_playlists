@@ -64,7 +64,7 @@ make_sorting_snapshot <- function(user_regimes, playlists_raw, playlist_membersh
   # directly, without temp tables.
   fav_path <- "data/temp/sorting_favorites.parquet"
   con <- duck_connect(memory_limit = "2GB", threads = 2)
-  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  on.exit({ DBI::dbDisconnect(con, shutdown = TRUE); unlink(fav_path) })
   DBI::dbExecute(con, "SET http_timeout = 60000; SET http_retries = 5;")
   duckdb::duckdb_register(con, "ids_r", tibble::tibble(hashed_id = ids))
   DBI::dbExecute(con, "CREATE TEMP TABLE ids AS SELECT DISTINCT hashed_id FROM ids_r")
@@ -147,12 +147,12 @@ sorting_scope_ids <- function(user_regimes){
 
 # Monthly like activity (logs) ------
 # One row per user x month with >= 1 play: plays and distinct songs liked.
-# Aggregates in DuckDB over the local extract of the respondents' plays, in
-# n_buckets passes over users (hash of hashed_id) to keep memory and spill
+# Aggregates in DuckDB over the stream extract on S3, one pass per bucket of
+# users (R/s3_tables.R) to keep memory and spill
 # small. Plays and likes are aggregated separately: the distinct count only
 # runs on the (few) plays with click_loved = 1. (First version, one pass with
 # count(DISTINCT) FILTER over all plays, ran out of temp space on the server.)
-make_monthly_like_activity <- function(streams_users_file, user_subset = NULL, n_buckets = 16){
+make_monthly_like_activity <- function(streams_file, user_subset = NULL){
   con <- duck_connect(memory_limit = "2GB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   sub <- ""
@@ -161,11 +161,13 @@ make_monthly_like_activity <- function(streams_users_file, user_subset = NULL, n
     sub <- "AND hashed_id IN (SELECT hashed_id FROM user_subset)"
   }
   month <- "CAST(strftime(make_timestamp(CAST(ts_listen AS BIGINT) * 1000000), '%Y-%m') AS VARCHAR)"
-  src <- sprintf("read_parquet('%s/*.parquet')", streams_users_file)
-  out <- vector("list", n_buckets)
-  for(b in seq_len(n_buckets) - 1){
-    w <- sprintf("WHERE hash(hashed_id) %% %d = %d %s", n_buckets, b, sub)
-    out[[b + 1]] <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
+  set_s3_options(con)
+  src <- streams_plays_sql(streams_file)
+  buckets <- streams_buckets(con, streams_file)
+  out <- vector("list", length(buckets))
+  for(i in seq_along(buckets)){
+    w <- sprintf("WHERE bucket = %d %s", buckets[i], sub)
+    out[[i]] <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
       WITH p AS (SELECT hashed_id, %1$s AS month, CAST(count(*) AS DOUBLE) AS n_plays
                  FROM %2$s %3$s GROUP BY ALL),
       l AS (SELECT hashed_id, month, CAST(count(*) AS DOUBLE) AS n_liked_songs

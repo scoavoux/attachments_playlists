@@ -82,6 +82,18 @@ duck_connect <- function(memory_limit = "2GB",
   con
 }
 
+# Delete the DuckDB spill folders left by R processes that no longer run (a killed or crashed run never removes its
+# own, and they fill the disk). Called at the top of _targets.R and not in duck_connect(), which would rerun every
+# target that uses it. Folder names start with "c<pid>_"; folders of running processes are kept.
+clean_duckdb_tmp <- function(temp_directory = "data/temp/duckdb_tmp"){
+  if(!dir.exists("/proc/self")) return(invisible(character())) # no way to tell which processes run
+  d <- list.files(temp_directory, pattern = "^c[0-9]+_", full.names = TRUE)
+  pid <- sub("^c([0-9]+)_.*", "\\1", basename(d))
+  old <- d[!dir.exists(file.path("/proc", pid))]
+  unlink(old, recursive = TRUE)
+  invisible(old)
+}
+
 s3_uri <- function(key, bucket = "scoavoux"){
   paste0("s3://", bucket, "/", sub("^/", "", key))
 }

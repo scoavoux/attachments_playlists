@@ -416,52 +416,7 @@ list_streaming_data_files <- function(){
                 stringr::str_detect(Key, "\\.parquet$"))
 }
 
-# DuckDB reads the 19 stream files straight from S3: column projection +
-# filters (sample users, is_listened = 1, songs only, year > 2017) are
-# pushed into the scan, and the result is written to a local directory of
-# parquet files (one per source file, ~1.3 GB in total) that the
-# like-at-first-sight queries read. Replaces the 19 `streaming_data` branches,
-# which downloaded each 1.3-1.7 GB file whole into R memory and uploaded the
-# result back to S3 (~6 GB).
-# One COPY per source file with an HTTP timeout and retries: a single query over
-# all files was seen to hang indefinitely on a stalled S3 connection.
-make_streams_users_file <- function(streaming_data_files, users,
-                                    path = "data/temp/streams_users",
-                                    max_attempts = 3){
-  unlink(path, recursive = TRUE)
-  dir.create(path, recursive = TRUE, showWarnings = FALSE)
-  keys <- streaming_data_files$Key
-  for(i in seq_along(keys)){
-    is_long <- stringr::str_detect(keys[i], "streams_long")
-    out <- file.path(path, sprintf("part_%02d.parquet", i))
-    # 1514764800 = 2018-01-01 00:00:00 UTC, i.e. year(as_datetime(ts_listen)) > 2017
-    sql <- sprintf("
-      COPY (
-        SELECT hashed_id, ts_listen, %s, click_loved, context_4
-        FROM read_parquet('%s')
-        WHERE is_listened = 1 AND ts_listen >= 1514764800 %s
-          AND hashed_id IN (SELECT hashed_id FROM u)
-      ) TO '%s' (FORMAT parquet, COMPRESSION zstd)",
-      ifelse(is_long, "song_id", "media_id AS song_id"),
-      s3_uri(keys[i]),
-      ifelse(is_long, "", "AND media_type = 'song'"),
-      out)
-    for(attempt in seq_len(max_attempts)){
-      ok <- tryCatch({
-        con <- duck_connect()
-        DBI::dbExecute(con, "SET http_timeout = 60000; SET http_retries = 5;")
-        duckdb::duckdb_register(con, "users_ids", dplyr::distinct(dplyr::select(users, hashed_id)))
-        DBI::dbExecute(con, "CREATE TEMP TABLE u AS SELECT hashed_id FROM users_ids")
-        DBI::dbExecute(con, sql)
-        TRUE
-      }, error = function(e){ message("Attempt ", attempt, " failed for ", keys[i], ": ", conditionMessage(e)); FALSE },
-      finally = try(DBI::dbDisconnect(con, shutdown = TRUE), silent = TRUE))
-      if(ok) break
-      if(attempt == max_attempts) stop("Could not extract ", keys[i])
-    }
-  }
-  return(path)
-}
+# The sample users' plays are extracted from these files by make_streams_file() (R/s3_tables.R).
 
 # Playlist annotations ------
 list_playlists_annotation_data_files <- function(){

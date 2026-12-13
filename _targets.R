@@ -26,8 +26,13 @@ tar_option_set(
     )
   )
 )
+# Large tables (folders of parquet files): written to and read from S3 by DuckDB, never on the local disk
+# (R/s3_tables.R). Rule: data targets are on S3 (the default repository above); repository = "local" is only for
+# figures, small output files and small downloaded inputs.
+s3_tables_dir <- paste0("s3://scoavoux/", if(sample_params$sample == "control") "attachments_playlists_control" else "attachments_playlists", "/tables")
 
 tar_source("R")
+clean_duckdb_tmp()   # spill folders of crashed runs, which would fill the disk
 
 
 # Parameters ------
@@ -113,7 +118,7 @@ annotation_prediction_targets <- list(
 )
 # Detailed play context (R/analyse_like_dynamics.R). Column names in the RAW
 # stream files are UNKNOWN (best guesses; PI to confirm): for each role, the
-# first candidate present in a file is used, and make_streams_ctx_file() stops
+# first candidate present in a file is used, and make_streams_file() stops
 # with the list of available columns if none is. Check first with
 # tar_make(streams_schema) (parquet footers only) then tar_read(streams_schema).
 stream_context_cols <- list(
@@ -286,15 +291,19 @@ list(
 
   ## Streaming data ------
   tar_target(streaming_data_files, list_streaming_data_files(), format = "rds"),
-  # One DuckDB pass over the 19 files on S3 -> local parquet (sample users only)
-  tar_target(streams_users_file,   make_streams_users_file(streaming_data_files, users),
-             format = "file", repository = "local"),
+  # Schema of the raw stream files (parquet footers only: cheap)
+  tar_target(streams_schema,       make_streams_schema(streaming_data_files), format = "rds"),
+  # One DuckDB pass over the 19 files on S3 -> plays of the sample users, with the
+  # detailed context, on S3 (the target holds the address of the table)
+  tar_target(streams_file,         make_streams_file(streaming_data_files, users, streams_schema, stream_context_cols,
+                                                     dir = file.path(s3_tables_dir, "streams")), format = "rds"),
 
   # Like at first sight ------
-  tar_target(favorites_replayed_file,     make_favorites_replayed_file(streams_users_file, "fixed",
+  tar_target(favorites_replayed_file,     make_favorites_replayed_file(streams_file, "fixed",
+                                                                       path = file.path(s3_tables_dir, "favorites_replayed_fixed"),
                                                                        horizons_months = censoring_horizons),
-             format = "file", repository = "local"),
-  # (~65M user x song rows: kept as a local parquet directory, not loaded in R)
+             format = "rds"),
+  # (~65M user x song rows: parquet files on S3, not loaded in R)
   # Left-censoring: "fixed" logic only. The original ("old") logic was compared
   # during the code audit (notes/code_audit.md, bug 2: the fix drops 7.7M of
   # 60.9M user x song pairs, 12.7%) and removed from the pipeline 2026-11-30;
@@ -310,7 +319,7 @@ list(
   tar_target(gg_replay_aft_loved,  plot_replay_after_loved(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon),
              repository = "local", format = "file"),
   # Observation window (global end = export date) and plays by context
-  tar_target(streams_overview,     make_streams_overview(streams_users_file)),
+  tar_target(streams_overview,     make_streams_overview(streams_file)),
   # Right-censoring sensitivity: main estimate + variants (also writes
   # output/like_at_first_sight_censoring.csv)
   tar_target(ltfs_censoring,       summarise_ltfs_censoring(favorites_replayed_file, 
@@ -318,7 +327,7 @@ list(
                                                             horizons_months = censoring_horizons,
                                                             main_variant = censoring_main_variant)),
   # Context of plays before/after the like ("the song leaves the algorithm")
-  tar_target(context_around_like,  make_context_around_like(streams_users_file)),
+  tar_target(context_around_like,  make_context_around_like(streams_file)),
   tar_target(gg_context_around_like, plot_context_around_like(context_around_like),
              repository = "local", format = "file"),
   # Single-panel versions for the deck: pooled, and later likes only
@@ -473,20 +482,17 @@ list(
 
 
   # Playlist types for RQ2 (R/analyse_playlist_types.R) ------
-  tar_target(types_table,           make_playlist_types_table(desc_stats), repository = "local"),
-  tar_target(type_prevalence,       summarise_type_prevalence(playlists), format = "rds", repository = "local"),
+  tar_target(types_table,           make_playlist_types_table(desc_stats)),
+  tar_target(type_prevalence,       summarise_type_prevalence(playlists), format = "rds"),
   tar_target(gg_type_prevalence,    plot_type_prevalence(type_prevalence), repository = "local", format = "file"),
-  tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites),
-                                    repository = "local"),
+  tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites)),
   tar_target(gg_liked_share,        plot_liked_share_by_type(liked_share), repository = "local", format = "file"),
   # Plays from playlists (own and others): scope of the title fetch + annotation
-  tar_target(played_playlists,      make_played_playlists(streams_ctx_file, context_family_map, playlists_raw,
+  tar_target(played_playlists,      make_played_playlists(streams_file, context_family_map, playlists_raw,
                                                           editorial_raw_file),
-                                    format = "rds", repository = "local"),
-  tar_target(played_scope,          summarise_played_playlists_scope(played_playlists, playlists, editorial),
-                                    repository = "local"),
-  tar_target(playlist_types_numbers, misc_playlist_types(types_table, type_prevalence, liked_share, played_scope),
-                                    repository = "local"),
+                                    format = "rds"),
+  tar_target(played_scope,          summarise_played_playlists_scope(played_playlists, playlists, editorial)),
+  tar_target(playlist_types_numbers, misc_playlist_types(types_table, type_prevalence, liked_share, played_scope)),
 
   # Supplementary analysis ------
   tar_target(desc_stats,            compute_descriptive_stats(playlists, users, users_playlists),
@@ -495,80 +501,68 @@ list(
                                     repository = "local", format = "file"),
 
   # Detailed play context (R/analyse_like_dynamics.R) ------
-  # Schema of the raw stream files (parquet footers only: cheap)
-  tar_target(streams_schema,        make_streams_schema(streaming_data_files), format = "rds", repository = "local"),
-  # Second DuckDB pass over the 19 files on S3 (+ detailed context, context_id)
-  tar_target(streams_ctx_file,      make_streams_ctx_file(streaming_data_files, streams_users_file, streams_schema,
-                                                          stream_context_cols),
-                                    format = "file", repository = "local"),
   # (context_4, detail) -> source
-  tar_target(context_mapping,       make_context_mapping(streams_ctx_file, playlists_raw, context_source_rules,
-                                                         own_playlist_detail_pattern, context_detail_max_levels),
-                                    repository = "local"),
+  tar_target(context_mapping,       make_context_mapping(streams_file, playlists_raw, context_source_rules,
+                                                         own_playlist_detail_pattern, context_detail_max_levels)),
   # + three-way family (archive / catalogue / delegated / other); writes
   # output/context_detail_mapping.csv (CHECK IT)
-  tar_target(context_family_map,    make_context_family_mapping(context_mapping, context_family_params),
-                                    repository = "local"),
+  tar_target(context_family_map,    make_context_family_mapping(context_mapping, context_family_params)),
 
   # Dynamics of the like: selection-artifact check (A) and sources of replays (B)
-  tar_target(like_dynamics,         make_like_dynamics(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file,
+  tar_target(like_dynamics,         make_like_dynamics(streams_file, context_family_map, playlists_raw, editorial_raw_file,
                                                        get_window_end(streams_overview),
                                                        horizons_months = censoring_horizons,
                                                        max_rank = hazard_max_rank),
-                                    format = "rds", repository = "local"),
-  tar_target(like_hazard,           summarise_like_hazard(like_dynamics), repository = "local"),
+                                    format = "rds"),
+  tar_target(like_hazard,           summarise_like_hazard(like_dynamics)),
   tar_target(gg_like_hazard,        plot_like_hazard(like_hazard, censoring_main_variant),
                                     repository = "local", format = "file"),
   tar_target(gg_like_hazard_source, plot_like_hazard(like_hazard, censoring_main_variant, dim = "source",
                                                      filename = "output/like_hazard_by_source.png"),
                                     repository = "local", format = "file"),
-  tar_target(never_liked_survival,  summarise_never_liked_survival(like_dynamics), repository = "local"),
+  tar_target(never_liked_survival,  summarise_never_liked_survival(like_dynamics)),
   tar_target(gg_lasting_love,       plot_lasting_love(never_liked_survival, censoring_main_variant),
                                     repository = "local", format = "file"),
-  tar_target(first_play_like_rates, summarise_first_play_like_rates(like_dynamics), repository = "local"),
-  tar_target(replays_by_source,     summarise_replays_by_source(like_dynamics), repository = "local"),
+  tar_target(first_play_like_rates, summarise_first_play_like_rates(like_dynamics)),
+  tar_target(replays_by_source,     summarise_replays_by_source(like_dynamics)),
   tar_target(gg_replays_by_source,  plot_replays_by_source(replays_by_source, censoring_main_variant),
                                     repository = "local", format = "file"),
   tar_target(like_dynamics_numbers, misc_like_dynamics(like_hazard, never_liked_survival, first_play_like_rates,
                                                        replays_by_source, context_mapping,
-                                                       main_variant = censoring_main_variant),
-                                    repository = "local"),
+                                                       main_variant = censoring_main_variant)),
 
   # Share of listening going to liked songs (D, R/analyse_like_dynamics.R):
   # per user, plays and distinct songs of liked songs, then medians, quartiles
-  # and pooled shares (output/liked_listening_share.csv). Reuses streams_ctx_file.
-  tar_target(liked_listening,       make_liked_listening(streams_ctx_file, context_family_map, playlists_raw, editorial_raw_file, favorites,
+  # and pooled shares (output/liked_listening_share.csv). Reuses streams_file.
+  tar_target(liked_listening,       make_liked_listening(streams_file, context_family_map, playlists_raw, editorial_raw_file, favorites,
                                                          get_window_end(streams_overview),
                                                          horizons_months = censoring_horizons),
-                                    format = "rds", repository = "local"),
-  tar_target(liked_listening_share, summarise_liked_listening(liked_listening, min_plays = liked_listening_min_plays),
-                                    repository = "local"),
+                                    format = "rds"),
+  tar_target(liked_listening_share, summarise_liked_listening(liked_listening, min_plays = liked_listening_min_plays)),
   tar_target(liked_listening_numbers, misc_liked_listening(liked_listening_share,
-                                                           main_variant = censoring_main_variant),
-                                    repository = "local"),
+                                                           main_variant = censoring_main_variant)),
 
   # Archiving regimes, EXPLORATORY (R/analyse_regimes.R) (C) ------
   tar_target(playlist_membership_file, make_playlist_membership_file(playlists_raw),
                                     format = "file", repository = "local"),
-  tar_target(user_play_profiles,    make_user_play_profiles(streams_ctx_file, context_family_map, playlists_raw,
+  tar_target(user_play_profiles,    make_user_play_profiles(streams_file, context_family_map, playlists_raw,
                                                             playlist_membership_file, editorial_raw_file),
-                                    format = "rds", repository = "local"),
+                                    format = "rds"),
   # realised plays per family, by context (output/context_family_plays.csv)
-  tar_target(context_family_plays,  summarise_context_family_plays(user_play_profiles), repository = "local"),
+  tar_target(context_family_plays,  summarise_context_family_plays(user_play_profiles)),
   # user x period (whole window "all" + calendar years): features + main three-way regime
   tar_target(user_regimes,          make_user_regimes(user_play_profiles, playlists_raw, regime_params),
-                                    format = "rds", repository = "local"),
+                                    format = "rds"),
   tar_target(regimes_clusters,      cluster_regimes(user_regimes, ks = regime_params$k),
-                                    format = "rds", repository = "local"),
+                                    format = "rds"),
   # shares (main t + grid), qualification, medians, transitions, distributions
   tar_target(regimes_summary,       summarise_regimes(user_regimes, regimes_clusters, users_playlists, regime_params),
-                                    format = "rds", repository = "local"),
+                                    format = "rds"),
   tar_target(gg_regimes_features,   plot_regimes_features(user_regimes),
                                     repository = "local", format = "file"),
   tar_target(gg_regimes_shares,     plot_regimes_shares(user_regimes, regime_params),
                                     repository = "local", format = "file"),
-  tar_target(regimes_numbers,       misc_regimes(regimes_summary, user_regimes, regime_params),
-                                    repository = "local"),
+  tar_target(regimes_numbers,       misc_regimes(regimes_summary, user_regimes, regime_params)),
   # Validation hook (needs interviewee_map_file, see above):
   # tar_target(interviewee_map,       interviewee_map_file, format = "file", repository = "local"),
   # tar_target(regimes_interview_check, validate_regimes_interviews(user_regimes, interviewee_map),
@@ -577,20 +571,20 @@ list(
   # Inscription (sorting) regimes, EXPLORATORY (R/analyse_sorting.R) ------
   tar_target(sorting_snapshot,      make_sorting_snapshot(user_regimes, playlists_raw, playlist_membership_file,
                                                           sorting_params),
-                                    format = "rds", repository = "local"),
-  tar_target(monthly_like_activity, make_monthly_like_activity(streams_users_file), repository = "local"),
+                                    format = "rds"),
+  tar_target(monthly_like_activity, make_monthly_like_activity(streams_file)),
   tar_target(user_sorting,          make_user_sorting(sorting_snapshot, monthly_like_activity, user_play_profiles,
                                                       user_regimes, sorting_params),
-                                    format = "rds", repository = "local"),
+                                    format = "rds"),
   tar_target(sorting_mixture,       fit_sorting_mixture(user_sorting, sorting_params),
-                                    format = "rds", repository = "local"),
+                                    format = "rds"),
   tar_target(sorting_summary,       summarise_sorting(user_sorting, sorting_mixture, users_playlists, sorting_params),
-                                    format = "rds", repository = "local"),
+                                    format = "rds"),
   tar_target(gg_sorting_profiles,   plot_sorting_profiles(sorting_summary),
                                     repository = "local", format = "file"),
   tar_target(gg_sorting_x_regimes,  plot_sorting_x_regimes(sorting_summary),
                                     repository = "local", format = "file"),
-  tar_target(sorting_numbers,       misc_sorting(sorting_summary, sorting_params), repository = "local"),
+  tar_target(sorting_numbers,       misc_sorting(sorting_summary, sorting_params)),
 
   # Every number quoted in the papers/slides (notes/numbers_provenance.md) ------
   misc_numbers_target,
