@@ -13,12 +13,17 @@ Writes data/annotation/runs/bert_<model>/pred_search.json (CV) and, with --predi
 Same folds as baselines.py, so every search title is predicted by a model that never saw it. The decision thresholds of a fold come
 from the other folds. The model reads the title and, when known, the playlist's main artists, as the LLM does (--no-artists to
 leave them out). With --predict-data, as in baselines.py: one more model is trained on all search titles and predicts the new
-titles, with the cut-offs chosen on the cross-validated search scores (scores of single models, as the final one)."""
+titles, with the cut-offs chosen on the cross-validated search scores (scores of single models, as the final one).
+
+Fine-tuning a large model sometimes collapses (the same scores for every title; 3 of 10 XLM-R large folds on 2026-12-13). After each
+training, the model must fit its own TRAINING titles (mean F1 at the best cut-offs >= MIN_FIT); otherwise it is trained again with
+another seed. The titles to predict play no part in that decision. A model that passes at once gives the same result as before."""
 import argparse, csv, json, os, sys, time
 import numpy as np
 
 K = "genre artist period context moment top event person mood".split()
 MODELS = ["cardiffnlp/twitter-xlm-roberta-base", "almanach/camembertv2-base", "FacebookAI/xlm-roberta-large"]
+MIN_FIT, MAX_TRIES = 0.75, 6
 
 def folds(n, k=10, seed=5):                      # identical to baselines.py
     f = np.arange(n) % k; np.random.default_rng(seed).shuffle(f); return f
@@ -36,10 +41,21 @@ def cutoffs(S, Y):
         b = int(np.argmax(2 * tp / (np.arange(1, len(y) + 1) + y.sum()))); T[j] = (s[o][b] + s[o][min(b + 1, len(y) - 1)]) / 2
     return T
 
-def train_predict(name, A, B, Y, tr, te, a):
+def train_checked(name, A, B, Y, tr, te, a):
+    """Scores of te, from the first training (seeds a.seed, a.seed + 1000, ...) that fits its own training titles."""
+    for t in range(MAX_TRIES):
+        out, fit = train_predict(name, A, B, Y, tr, te, a, a.seed + 1000 * t)
+        f = np.nanmean(f1s(Y[tr], fit > cutoffs(fit, Y[tr]))) if np.isfinite(out).all() and np.isfinite(fit).all() else 0.0
+        print(f"  training {t + 1}: mean F1 on its own training titles {f:.3f}", flush=True)
+        if a.quick or f >= MIN_FIT: return out
+        print(f"  collapsed (below {MIN_FIT}): training again with another seed", flush=True)
+    sys.exit(f"{name}: {MAX_TRIES} trainings in a row collapsed. Nothing written for this model.")
+
+def train_predict(name, A, B, Y, tr, te, a, seed):
+    """Train on tr; return the scores of te and of tr."""
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
-    torch.manual_seed(a.seed); dev = "cuda"; tok = AutoTokenizer.from_pretrained(name)
+    torch.manual_seed(seed); dev = "cuda"; tok = AutoTokenizer.from_pretrained(name)
     model = AutoModelForSequenceClassification.from_pretrained(name, num_labels=len(K)).float().to(dev)
     def batch(i):
         pair = [B[j] for j in i]; x = tok([A[j] for j in i], pair if any(pair) else None, truncation=True, max_length=64, padding=True, return_tensors="pt")
@@ -47,7 +63,7 @@ def train_predict(name, A, B, Y, tr, te, a):
     amp = lambda: torch.autocast("cuda", dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
     scaler = torch.amp.GradScaler("cuda", enabled=not torch.cuda.is_bf16_supported())
     steps = a.epochs * (len(tr) // a.batch + 1); opt = torch.optim.AdamW(model.parameters(), lr=a.lr if "large" not in name else a.lr / 2, weight_decay=.01)
-    sch = get_linear_schedule_with_warmup(opt, steps // 10, steps); g = np.random.default_rng(a.seed)
+    sch = get_linear_schedule_with_warmup(opt, steps // 10, steps); g = np.random.default_rng(seed)
     for _ in range(a.epochs):
         model.train(); o = g.permutation(tr)
         for i in range(0, len(o), a.batch):
@@ -56,10 +72,11 @@ def train_predict(name, A, B, Y, tr, te, a):
             loss = (torch.nn.functional.binary_cross_entropy_with_logits(z.float(), y.clamp(min=0), reduction="none") * m).sum() / m.sum()
             opt.zero_grad(); scaler.scale(loss).backward(); scaler.unscale_(opt); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             scaler.step(opt); scaler.update(); sch.step()
-    model.eval(); out = []
-    with torch.no_grad(), amp():
-        for i in range(0, len(te), 128): out.append(model(**batch(te[i:i + 128])).logits.float().cpu().numpy())
-    del model; torch.cuda.empty_cache(); return np.vstack(out)
+    model.eval()
+    def scores(ids):
+        with torch.no_grad(), amp(): return np.vstack([model(**batch(ids[i:i + 128])).logits.float().cpu().numpy() for i in range(0, len(ids), 128)])
+    out = scores(te), scores(tr)
+    del model; torch.cuda.empty_cache(); return out
 
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--data", required=True, help="eval_search.csv"); p.add_argument("--models", nargs="+", default=MODELS)
@@ -85,7 +102,7 @@ def main():
     Yall = np.vstack([Y, -np.ones((len(new), len(K)), int)])
     if a.quick: a.models, a.epochs = a.models[:1], 1
     def run(name, tr, te, seed):
-        return np.random.default_rng(seed).normal(size=(len(te), len(K))) + 3 * Yd[te].clip(min=0) if a.dry_run else train_predict(name, A, B, Yall, tr, te, a)
+        return np.random.default_rng(seed).normal(size=(len(te), len(K))) + 3 * Yd[te].clip(min=0) if a.dry_run else train_checked(name, A, B, Yall, tr, te, a)
     for name in a.models:
         t0 = time.time(); S = np.zeros(Y.shape)
         for o in range(1 if a.quick else 10):
