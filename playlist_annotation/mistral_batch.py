@@ -109,6 +109,11 @@ def merged(root):
         pred.update({i: v for i, v in json.load(open(f)).items() if v is not None and i in pred}); k += 1
     return pred
 
+def answer_text(c):
+    """With reasoning on, Mistral's API returns a list of parts (thinking, then text): keep the text parts only."""
+    if isinstance(c, list): return "".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+    return c
+
 def fetch(a):
     job = status(a)
     if job.get("status") not in ("SUCCESS", "FAILED", "TIMEOUT_EXCEEDED", "CANCELLED"): sys.exit("not finished yet")
@@ -121,7 +126,7 @@ def fetch(a):
             if not body.get("choices"): usage["failed_requests"] += 1; continue
             u = body.get("usage") or {}
             usage["prompt_tokens"] += u.get("prompt_tokens", 0); usage["completion_tokens"] += u.get("completion_tokens", 0)
-            try: got = X.parse_labels(body["choices"][0]["message"]["content"])
+            try: got = X.parse_labels(answer_text(body["choices"][0]["message"]["content"]))
             except (KeyError, IndexError, TypeError): got = {}
             for i, rid in enumerate(chunks[x["custom_id"]], 1):
                 if i in got: pred[rid] = sorted(got[i])
