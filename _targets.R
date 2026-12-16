@@ -504,8 +504,14 @@ list(
                                                           editorial_raw_file),
                                     format = "rds"),
   tar_target(played_scope,          summarise_played_playlists_scope(played_playlists, playlists, editorial), repository = "local"),
-  tar_target(playlist_types_numbers, misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,
-                                                                type_prevalence_sim), repository = "local"),
+  # Share of plays by playlist type: own, friends' and editorial playlists, DSL-corrected (R/analyse_played_types.R)
+  tar_target(played_type_shares,    summarise_played_type_shares(played_playlists, annotation_production_input,
+                                                                 annotation_production_labels, dsl_gold),
+                                    format = "rds", repository = "local"),
+  tar_target(gg_played_type_shares, plot_played_type_shares(played_type_shares), repository = "local", format = "file"),
+  tar_target(playlist_types_numbers, bind_rows(misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,
+                                                                   type_prevalence_sim),
+                                               misc_played_types(played_type_shares)), repository = "local"),
 
   # Supplementary analysis ------
   tar_target(desc_stats,            compute_descriptive_stats(playlists, users, users_playlists),
