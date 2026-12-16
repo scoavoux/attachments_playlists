@@ -285,11 +285,16 @@ list(
                                                       "data/temp/automatic_favourites_ids.csv") },
                                     format = "file", repository = "local"),
   tar_target(playlists_raw,        make_playlist_data(users = users, automatic_favourites_file)),
-  # Listing (with ETags) is re-run every time, so new or modified annotation
-  # files trigger a rebuild of `playlists`.
+  # GPT-5.1 labels (legacy): listing (with ETags) re-run every time; used by the classifier diagnostics only.
   tar_target(playlists_annotation_data_files, list_playlists_annotation_data_files(),
              format = "rds", cue = tar_cue(mode = "always")),
-  tar_target(playlists,            make_playlists_annotation_data(playlists_annotation_data_files, playlists_raw)),
+  # Production labels (Mistral batch, R/annotation_production.R), joined by playlist id. The GPT-5.1 files above
+  # are still listed for the legacy classifier diagnostics.
+  tar_target(annotation_production_pred_file, { s3_etags; fetch_s3_file(annotation_production_key,
+                                                  "data/annotation/production/pred_mistral_large_v9.json") },
+                                    format = "file", repository = "local"),
+  tar_target(annotation_production_labels, read_production_labels(annotation_production_pred_file)),
+  tar_target(playlists,            add_production_labels(annotation_production_labels, playlists_raw)),
 
   ## Streaming data ------
   tar_target(streaming_data_files, list_streaming_data_files(), format = "rds"),

@@ -424,6 +424,27 @@ list_playlists_annotation_data_files <- function(){
   dplyr::filter(f, stringr::str_detect(Key, "\\.csv$"))
 }
 
+# Own playlists with their production labels (R/annotation_production.R), joined by playlist id: an_<category>
+# columns, NA for a playlist outside the production input. Own playlists with an empty or favourites title were left
+# out of it as own playlists, but one played by another member can be in it as a played-from playlist (labelled from
+# the title the API returned): those labels are blanked here, as for the production input's own stratum.
+add_production_labels <- function(production_labels, playlists, min_match = 0.95){
+  an_cols <- setdiff(names(production_labels), "playlist_id")
+  out <- playlists %>%
+    mutate(.pid = normid_r(playlist_id)) %>%
+    left_join(rename(production_labels, .pid = playlist_id), by = ".pid", relationship = "many-to-one") %>%
+    select(-.pid) %>%
+    mutate(.own_ok = ok_playlist_title(title) & !title %in% favorites_playlists_titles,
+           across(all_of(an_cols), ~ if_else(.own_ok, .x, NA_integer_))) %>%
+    select(-.own_ok)
+  ok <- ok_playlist_title(playlists$title) & !playlists$title %in% favorites_playlists_titles
+  m <- mean(!is.na(out[[an_cols[1]]][ok]))
+  message(sprintf("production labels: %.1f%% of the %d own playlists with a usable title are labelled", 100 * m, sum(ok)))
+  if(m < min_match) warning(sprintf("only %.1f%% of own playlists with a usable title have a production label", 100 * m))
+  out
+}
+
+# Legacy (GPT-5.1 labels, joined by title; replaced by add_production_labels on 2026-12-16).
 # Each annotation CSV has two columns: title and one 0/1 label (NA when the
 # annotation failed). Titles in the CSVs are whitespace-trimmed (and a title can
 # appear several times, from playlist titles that differ only by whitespace),
