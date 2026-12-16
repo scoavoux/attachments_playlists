@@ -85,9 +85,71 @@ summarise_type_prevalence <- function(playlists, filename = "output/playlist_typ
   res
 }
 
-plot_type_prevalence <- function(type_prevalence, filename = "output/playlist_types_prevalence.png"){
+# 2b. Sensitivity of the share of users with >= 1 playlist of each type to annotation errors (decision 2026-12-16:
+# this user-level figure is kept as such; DSL cannot correct it, since one error among a user's playlists flips it).
+# From the hand-coded own playlists (personal_ctl, simple random sample) matched to their production labels, for
+# each category: PPV = P(true label | predicted) and FOR = P(true label | not predicted), drawn from Beta(x + 1/2,
+# n - x + 1/2) at each replication (their uncertainty). Every own playlist's true labels are then simulated
+# (Bernoulli(PPV) if predicted, Bernoulli(FOR) if not) and the shares of users (category, family, co-occurrence of
+# families) recomputed. Assumes errors independent across a user's playlists and across categories: with many
+# playlists per user, a small FOR already makes "at least one" likely, so this is an upper-side scenario for types
+# the model misses, not a correction.
+simulate_type_prevalence <- function(playlists, dsl_gold, type_prevalence, B = 200, seed = 20261216,
+                                     filename = "output/playlist_types_prevalence_sensitivity.csv"){
+  long <- personal_types_long(playlists) %>% distinct(hashed_id, pid, category, .keep_all = TRUE)
+  lab <- long %>% distinct(pid, category, .keep_all = TRUE) %>% select(pid, category, pred = value)
+  g <- dsl_gold %>% filter(sheet == "personal_ctl") %>% distinct(playlist_id, .keep_all = TRUE) %>%
+    select(playlist_id, starts_with("gold_")) %>%
+    pivot_longer(-playlist_id, names_to = "category", values_to = "y") %>%
+    mutate(category = str_remove(category, "^gold_")) %>%
+    inner_join(lab, by = c(playlist_id = "pid", "category"), relationship = "many-to-one") %>% filter(!is.na(y))
+  if(!nrow(g)) stop("no hand-coded own playlist matched to the production labels")
+  rates <- g %>% group_by(category) %>%
+    summarize(tp = sum(pred == 1 & y == 1), fp = sum(pred == 1 & y == 0), fn = sum(pred == 0 & y == 1),
+              tn = sum(pred == 0 & y == 0), .groups = "drop")
+  cats <- type_order
+  rates <- rates[match(cats, rates$category), ]
+  if(anyNA(rates$category)) stop("a category has no hand-coded own playlist")
+  if(any(rates$tp + rates$fp == 0 | rates$fn + rates$tn == 0))
+    warning("a category is never (or always) predicted among the hand-coded own playlists: its PPV or FOR is drawn from the prior")
+  fam_of <- family_short[as.character(recode_playlists(cats, .what = "large_cat"))]
+  fams <- c("Music", "User", "Context")
+  ui <- match(long$hashed_id, unique(long$hashed_id)); nu <- max(ui)
+  ci <- match(long$category, cats); pred <- long$value == 1
+  if(anyNA(ci)) stop("unexpected category in personal_types_long()")
+  cg <- tidyr::expand_grid(family_a = fams, family_b = fams)
+  set.seed(seed)
+  sims <- purrr::map(seq_len(B), function(b){
+    ppv <- rbeta(length(cats), rates$tp + .5, rates$fp + .5); fo <- rbeta(length(cats), rates$fn + .5, rates$tn + .5)
+    y <- runif(length(ci)) < ifelse(pred, ppv[ci], fo[ci])
+    H <- matrix(FALSE, nu, length(cats)); H[cbind(ui[y], ci[y])] <- TRUE         # user x category: >= 1 true label
+    Fm <- do.call(cbind, lapply(fams, function(f) rowSums(H[, fam_of == f, drop = FALSE]) > 0)); colnames(Fm) <- fams
+    list(cat = colMeans(H), fam = colMeans(Fm),
+         cooc = purrr::map2_dbl(cg$family_a, cg$family_b, ~ if(any(Fm[, .x])) mean(Fm[Fm[, .x], .y]) else NA_real_))
+  })
+  q <- function(x) c(sim_mean = mean(x, na.rm = TRUE), sim_lo = unname(quantile(x, .025, na.rm = TRUE)),
+                     sim_hi = unname(quantile(x, .975, na.rm = TRUE)))
+  by_cat <- t(sapply(seq_along(cats), function(j) q(purrr::map_dbl(sims, ~ .x$cat[j]))))
+  by_fam <- t(sapply(seq_along(fams), function(j) q(purrr::map_dbl(sims, ~ .x$fam[j]))))
+  sim <- bind_rows(tibble(category = cats, as_tibble(by_cat)), tibble(category = paste0("(family) ", fams), as_tibble(by_fam)))
+  by_type <- type_prevalence$by_type %>% left_join(sim, by = "category") %>%
+    left_join(rates %>% transmute(category, ppv_obs = if_else(tp + fp > 0, tp / (tp + fp), NA_real_),
+                                  for_obs = if_else(fn + tn > 0, fn / (fn + tn), NA_real_),
+                                  n_pred_pos = tp + fp, n_pred_neg = fn + tn),
+              by = "category")
+  cm <- t(sapply(seq_len(nrow(cg)), function(j) q(purrr::map_dbl(sims, ~ .x$cooc[j]))))
+  cooc <- type_prevalence$cooccurrence %>% left_join(bind_cols(cg, as_tibble(cm)), by = c("family_a", "family_b"))
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  write_csv(by_type, filename)
+  write_csv(cooc, str_replace(filename, "\\.csv$", "_cooccurrence.csv"))
+  list(by_type = by_type, cooccurrence = cooc, B = B, n_gold = nrow(distinct(g, playlist_id)))
+}
+
+# Bars: share of playlist makers with >= 1 playlist of the type (production labels); whiskers: 95% range of the
+# sensitivity simulation (simulate_type_prevalence), point: its mean.
+plot_type_prevalence <- function(type_prevalence_sim, filename = "output/playlist_types_prevalence.png"){
   set_ggplot_options()
-  d <- type_prevalence$by_type %>% filter(level == "category") %>%
+  d <- type_prevalence_sim$by_type %>% filter(level == "category") %>%
     mutate(family = factor(family, levels = c("Music", "User", "Context"),
                            labels = c("Music-centered", "User-centered", "Context-centered")),
            category = str_to_sentence(category)) %>%
@@ -95,10 +157,13 @@ plot_type_prevalence <- function(type_prevalence, filename = "output/playlist_ty
     mutate(category = fct_inorder(category))
   gg <- ggplot(d, aes(share_users, category, fill = family)) +
     geom_col() +
+    geom_errorbar(aes(xmin = sim_lo, xmax = sim_hi), orientation = "y", width = .3, colour = "grey25") +
+    geom_point(aes(x = sim_mean), colour = "grey25", size = 1.2) +
     scale_fill_manual(values = family_colours) +
     facet_grid(family ~ ., scales = "free_y", space = "free_y") +
     scale_x_continuous(labels = scales::percent) +
-    labs(x = "Share of playlist makers with at least one playlist of this type", y = NULL, fill = NULL) +
+    labs(x = "Share of playlist makers with at least one playlist of this type", y = NULL, fill = NULL,
+         caption = "Bars: production labels. Whiskers and point: simulation of annotation errors (95% range, mean).") +
     theme(legend.position = "none", strip.text.y = element_text(angle = 0, hjust = 0))
   ggsave(filename, gg, width = 8, height = 5)
   filename
@@ -243,7 +308,7 @@ summarise_played_playlists_scope <- function(played_playlists, playlists, editor
 }
 
 # Numbers quoted in the deck/paper, for misc_numbers
-misc_playlist_types <- function(types_table, type_prevalence, liked_share, played_scope){
+misc_playlist_types <- function(types_table, type_prevalence, liked_share, played_scope, type_prevalence_sim){
   bind_rows(
     types_table %>% transmute(name = str_glue("types_share_{category}"), value = share,
                               description = str_glue("Share of annotated personal playlists with label {category} (DSL-corrected)")),
@@ -260,6 +325,9 @@ misc_playlist_types <- function(types_table, type_prevalence, liked_share, playe
            description = "Users with >= 1 annotated personal playlist (denominator of prevalence)"),
     type_prevalence$by_type %>% transmute(name = str_glue("prev_share_users_{slugify(category)}"), value = share_users,
                                           description = str_glue("Share of playlist makers with >= 1 playlist: {category}")),
+    type_prevalence_sim$by_type %>% pivot_longer(c(sim_mean, sim_lo, sim_hi), names_to = "m") %>%
+      transmute(name = str_glue("prev_share_users_{slugify(category)}_{m}"), value,
+                description = str_glue("Share of playlist makers with >= 1 playlist: {category}, simulation of annotation errors ({c(sim_mean = 'mean', sim_lo = '2.5th percentile', sim_hi = '97.5th percentile')[m]}, {type_prevalence_sim$B} replications)")),
     type_prevalence$cooccurrence %>% filter(family_a != family_b) %>%
       transmute(name = str_glue("prev_share_{tolower(family_b)}_given_{tolower(family_a)}"), value = share_b_given_a,
                 description = str_glue("Among users with a {family_a}-centered playlist, share who also have a {family_b}-centered one")),

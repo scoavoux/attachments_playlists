@@ -495,7 +495,8 @@ list(
   tar_target(type_shares_dsl,       dsl_playlist_shares(playlists, dsl_gold), repository = "local"),
   tar_target(types_table,           make_playlist_types_table(desc_stats, type_shares_dsl), repository = "local"),
   tar_target(type_prevalence,       summarise_type_prevalence(playlists), format = "rds", repository = "local"),
-  tar_target(gg_type_prevalence,    plot_type_prevalence(type_prevalence), repository = "local", format = "file"),
+  tar_target(type_prevalence_sim,   simulate_type_prevalence(playlists, dsl_gold, type_prevalence), format = "rds", repository = "local"),
+  tar_target(gg_type_prevalence,    plot_type_prevalence(type_prevalence_sim), repository = "local", format = "file"),
   tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites), repository = "local"),
   tar_target(gg_liked_share,        plot_liked_share_by_type(liked_share), repository = "local", format = "file"),
   # Plays from playlists (own and others): scope of the title fetch + annotation
@@ -503,7 +504,8 @@ list(
                                                           editorial_raw_file),
                                     format = "rds"),
   tar_target(played_scope,          summarise_played_playlists_scope(played_playlists, playlists, editorial), repository = "local"),
-  tar_target(playlist_types_numbers, misc_playlist_types(types_table, type_prevalence, liked_share, played_scope), repository = "local"),
+  tar_target(playlist_types_numbers, misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,
+                                                                type_prevalence_sim), repository = "local"),
 
   # Supplementary analysis ------
   tar_target(desc_stats,            compute_descriptive_stats(playlists, users, users_playlists),
