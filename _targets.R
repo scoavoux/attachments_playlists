@@ -489,7 +489,11 @@ list(
 
 
   # Playlist types for RQ2 (R/analyse_playlist_types.R) ------
-  tar_target(types_table,           make_playlist_types_table(desc_stats), repository = "local"),
+  # DSL correction of the shares with the hand-coded validation samples (R/annotation_dsl.R)
+  tar_target(dsl_gold,              build_dsl_gold(annotation_validation_final, annotation_validation_sample,
+                                                   annotation_validation_sample_round2)),
+  tar_target(type_shares_dsl,       dsl_playlist_shares(playlists, dsl_gold), repository = "local"),
+  tar_target(types_table,           make_playlist_types_table(desc_stats, type_shares_dsl), repository = "local"),
   tar_target(type_prevalence,       summarise_type_prevalence(playlists), format = "rds", repository = "local"),
   tar_target(gg_type_prevalence,    plot_type_prevalence(type_prevalence), repository = "local", format = "file"),
   tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites), repository = "local"),

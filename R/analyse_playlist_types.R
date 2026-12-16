@@ -22,27 +22,36 @@ personal_types_long <- function(playlists){
 # types), share of annotated personal playlists with the label, family total
 # (= sum of the category shares, as on the slide; > family_any because of
 # multi-label playlists) and family_any (share with >= 1 label of the family).
-make_playlist_types_table <- function(desc_stats, filename = "output/playlist_types_table.csv"){
+# Shares are DSL-corrected (R/annotation_dsl.R, type_shares_dsl), with their 95%
+# interval (lo, hi); share_pred is the share of the production labels alone.
+make_playlist_types_table <- function(desc_stats, type_shares_dsl, filename = "output/playlist_types_table.csv"){
   cats <- desc_stats$cats
-  per_cat <- cats %>% filter(category %in% type_order) %>%
-    transmute(family = family_short[family], category, share = share_of_playlists, n = n_playlists_with_label) %>%
+  dsl <- type_shares_dsl
+  per_cat <- dsl %>% filter(outcome %in% type_order) %>%
+    transmute(family = family_short[family], category = outcome, share = share_dsl, lo, hi, share_pred) %>%
+    left_join(cats %>% select(category, n_pred = n_playlists_with_label), by = "category") %>%
     mutate(rank = rank(-share, ties.method = "min"))
-  fam_any <- cats %>% filter(str_detect(category, "^\\(family\\)")) %>%
-    transmute(family = family_short[family], family_any = share_of_playlists)
+  fam_any <- dsl %>% filter(str_detect(outcome, "^\\(family\\)")) %>%
+    transmute(family = family_short[str_remove(outcome, "^\\(family\\) ")], family_any = share_dsl,
+              family_any_lo = lo, family_any_hi = hi)
   res <- per_cat %>%
     group_by(family) %>% mutate(family_total = sum(share)) %>% ungroup() %>%
     left_join(fam_any, by = "family") %>%
     mutate(family = factor(family, levels = c("Music", "User", "Context"))) %>%
     arrange(family, desc(share)) %>%
-    select(family, category, rank, share, family_total, family_any, n)
+    select(family, category, rank, share, lo, hi, share_pred, family_total, family_any, family_any_lo, family_any_hi, n_pred)
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)
   res %>%
-    mutate(across(c(share, family_total, family_any), ~scales::percent(.x, accuracy = 0.1)),
+    mutate(across(c(share, lo, hi, share_pred, family_total, family_any, family_any_lo, family_any_hi),
+                  ~scales::percent(.x, accuracy = 0.1)),
+           share = str_glue("{share} [{lo}, {hi}]"),
+           family_any = str_glue("{family_any} [{family_any_lo}, {family_any_hi}]"),
            category = str_to_sentence(category),
            family_total = ifelse(duplicated(family), "", family_total),
            family_any = ifelse(duplicated(family), "", family_any),
            family = ifelse(duplicated(family), "", as.character(family))) %>%
+    select(family, category, rank, share, share_pred, family_total, family_any, n_pred) %>%
     knitr::kable(format = "pipe") %>% writeLines(str_replace(filename, "\\.csv$", ".md"))
   res
 }
@@ -237,13 +246,16 @@ summarise_played_playlists_scope <- function(played_playlists, playlists, editor
 misc_playlist_types <- function(types_table, type_prevalence, liked_share, played_scope){
   bind_rows(
     types_table %>% transmute(name = str_glue("types_share_{category}"), value = share,
-                              description = str_glue("Share of annotated personal playlists with label {category}")),
+                              description = str_glue("Share of annotated personal playlists with label {category} (DSL-corrected)")),
+    types_table %>% pivot_longer(c(lo, hi, share_pred), names_to = "m") %>%
+      transmute(name = str_glue("types_share_{category}_{m}"), value,
+                description = str_glue("Share of annotated personal playlists with label {category}: {c(lo = 'DSL 95% interval, low', hi = 'DSL 95% interval, high', share_pred = 'production labels, uncorrected')[m]}")),
     types_table %>% transmute(name = str_glue("types_rank_{category}"), value = rank,
                               description = str_glue("Rank of {category} among the nine types (share of playlists)")),
-    types_table %>% distinct(family, family_total, family_any) %>%
-      pivot_longer(c(family_total, family_any), names_to = "m") %>%
+    types_table %>% distinct(family, family_total, family_any, family_any_lo, family_any_hi) %>%
+      pivot_longer(c(family_total, family_any, family_any_lo, family_any_hi), names_to = "m") %>%
       transmute(name = str_glue("types_{m}_{tolower(family)}"), value,
-                description = str_glue("{family}-centered: {ifelse(m == 'family_total', 'sum of category shares (slide Total)', 'share of playlists with >= 1 label of the family')}")),
+                description = str_glue("{family}-centered: {c(family_total = 'sum of category shares (slide Total)', family_any = 'share of playlists with >= 1 label of the family (DSL)', family_any_lo = 'same, DSL 95% interval, low', family_any_hi = 'same, DSL 95% interval, high')[m]}")),
     tibble(name = "prev_n_users", value = type_prevalence$n_users,
            description = "Users with >= 1 annotated personal playlist (denominator of prevalence)"),
     type_prevalence$by_type %>% transmute(name = str_glue("prev_share_users_{slugify(category)}"), value = share_users,
