@@ -542,13 +542,58 @@ plot_regimes_shares <- function(user_regimes, params, filename = "output/regimes
   filename
 }
 
-# Each user is a point of the simplex archive / catalogue / delegated, counted in triangular bins: every cell lies
-# inside the triangle.
+# Two ternary plots of binned users, in separate figures for now (2026-12-17; to decide: one figure or two).
+# Opacity = number of users; colour = share of distillation among the archive users of the cell.
+ternary_users <- function(user_regimes, params){
+  regimes_shares_users(user_regimes, params) %>%
+    mutate(distil = case_when(regime == "distillation" ~ 1, regime == "big_playlist" ~ 0))
+}
+
+# 1. All users: the three shares of plays, with the borders, names and prevalence of the regimes
 plot_regimes_shares_ternary <- function(user_regimes, params, filename = "output/regimes_shares_ternary.png"){
   set_ggplot_options()
-  d <- regimes_shares_users(user_regimes, params)
-  gg <- plot_ternary_bins(d$share_archive, d$share_delegated, t = params$t_main)
-  ggsave(filename, gg, width = 7.5, height = 7)
+  d <- ternary_users(user_regimes, params)
+  pct <- function(r) sprintf("%.1f%%", 100 * mean(d$regime == r))
+  t <- params$t_main
+  col <- archive_colours
+  gg <- ternary_base(ternary_cells(d$share_archive, d$share_delegated, d$distil))
+  # borders of the regimes: the central triangle (no share >= t) and, where two shares reach t, the line of equality
+  if(!is.na(t) && t > 1/3 && t <= .5){
+    v <- list(c(t, t), c(t, 1 - 2 * t), c(1 - 2 * t, t)); e <- list(c(.5, .5), c(.5, 0), c(0, .5)) # (archive, delegated)
+    b <- bind_rows(purrr::map(1:3, ~ ternary_segment(v[[.x]], v[[.x %% 3 + 1]])), purrr::map2(v, e, ternary_segment))
+    gg <- gg + geom_segment(data = b, aes(x, y, xend = xend, yend = yend), linewidth = .8)
+  }
+  top <- sqrt(3) / 2
+  gg <- gg +
+    annotate("text", x = .5, y = top + .075, label = "Archive", fontface = "bold", size = 5) +
+    annotate("text", x = .5, y = top + .03, label = "favourites + own playlists", size = 3.6) +
+    annotate("text", x = c(0, 1), y = -.04, label = paste0(c("Catalogue ", "Flow "), c(pct("catalogue"), pct("flow"))), fontface = "bold", size = 5) +
+    annotate("text", x = c(0, 1), y = -.085, label = c("self-directed plays", "algorithmic + editorial plays"), size = 3.6) +
+    annotate("text", x = .5, y = top / 3 + .015, label = paste0("Mixed\n", pct("mixed")), fontface = "bold", size = 3.8, lineheight = .9) +
+    annotate("text", x = c(.2, .8), y = .68, label = paste0(names(col), "\n", c(pct("big_playlist"), pct("distillation"))),
+             fontface = "bold", size = 4.5, lineheight = .9, hjust = c(1, 0)) +
+    annotate("point", x = c(.225, .775), y = .68, colour = col, size = 5) +
+    labs(title = "All users: where the plays come from")
+  ggsave(filename, gg, width = 8.5, height = 8.5, bg = "white")
+  filename
+}
+
+# 2. Archive users only: the archive split into favourites and own playlists, which is what separates one big
+# playlist from distillation
+plot_regimes_archive_ternary <- function(user_regimes, params, filename = "output/regimes_archive_ternary.png"){
+  set_ggplot_options()
+  ar <- ternary_users(user_regimes, params) %>% filter(!is.na(distil))
+  top <- sqrt(3) / 2
+  fav <- ar$share_archive * coalesce(ar$fav_share_own, 0)
+  gg <- ternary_base(ternary_cells(fav, ar$share_archive - fav, ar$distil)) +
+    geom_segment(data = ternary_segment(c(params$t2, 1 - params$t2), c(0, 0)), aes(x, y, xend = xend, yend = yend), linewidth = .8) +
+    annotate("text", x = .5, y = top + .075, label = "Favourites", fontface = "bold", size = 5) +
+    annotate("text", x = 1, y = -.04, label = "Own playlists", fontface = "bold", size = 5) +
+    annotate("text", x = 0, y = -.04, label = "Everything else", fontface = "bold", size = 5) +
+    annotate("text", x = 0, y = -.085, label = "catalogue + delegated", size = 3.6) +
+    labs(title = "Archive users: how the archive is organised",
+         caption = str_glue("Line: favourites = {scales::percent(params$t2)} of archive plays. Below it, one big playlist = users with fewer than {params$eff_big} effective playlists."))
+  ggsave(filename, gg, width = 8.5, height = 8.5, bg = "white")
   filename
 }
 
@@ -718,40 +763,40 @@ plot_regimes_bysocdem <- function(regimes_summary, filename = "output/regimes_by
   filename
 }
 
-# Ternary plot of (archive, catalogue, delegated) shares with triangular bins
-# (n bins per side), so that no cell crosses the triangle's edges. Dashed lines:
-# share = t for each family (the regime threshold). Corners: archive at the
-# top, catalogue bottom left, delegated bottom right.
-plot_ternary_bins <- function(share_archive, share_delegated, n = 25, t = NA){
-  to_xy <- function(a, dl) list(x = dl + a / 2, y = a * sqrt(3) / 2)
-  a <- pmin(pmax(share_archive, 0), 1); dl <- pmin(pmax(share_delegated, 0), 1 - a)
-  i <- pmin(floor(a * n), n - 1); j <- pmin(floor(dl * n), n - 1 - i)
-  up <- (a * n - i) + (dl * n - j) >= 1 & (i + j) < (n - 1)
-  cells <- tibble(i, j, up) %>% count(i, j, up, name = "n_users") %>% mutate(cell = row_number())
-  poly <- cells %>% rowwise() %>%
-    reframe(cell, n_users,
-            a = if(up) c(i + 1, i, i + 1) / n else c(i, i + 1, i) / n,
-            dl = if(up) c(j, j + 1, j + 1) / n else c(j, j, j + 1) / n) %>%
-    mutate(x = to_xy(a, dl)$x, y = to_xy(a, dl)$y)
-  tri <- tibble(x = c(0, 1, .5, 0), y = c(0, 0, sqrt(3) / 2, 0))
-  thr <- NULL
-  if(!is.na(t)){
-    seg <- function(a1, d1, a2, d2) tibble(x = to_xy(a1, d1)$x, y = to_xy(a1, d1)$y,
-                                         xend = to_xy(a2, d2)$x, yend = to_xy(a2, d2)$y)
-    thr <- bind_rows(seg(t, 0, t, 1 - t),          # archive = t
-                     seg(0, t, 1 - t, t),          # delegated = t
-                     seg(0, 1 - t, 1 - t, 0))      # catalogue = t
-  }
+# Ternary plots ------
+# Coordinates: first share at the top, second at the bottom right, the rest at the bottom left.
+ternary_xy <- function(s1, s2) list(x = s2 + s1 / 2, y = s1 * sqrt(3) / 2)
+ternary_segment <- function(from, to){
+  p <- ternary_xy(from[1], from[2]); q <- ternary_xy(to[1], to[2])
+  tibble(x = p$x, y = p$y, xend = q$x, yend = q$y)
+}
+
+# Triangular bins (n per side), so that no cell crosses the edges of the triangle: polygons with the number of users
+# and the mean of z. z is NA for the users it does not apply to; a cell where they are the majority gets NA.
+ternary_cells <- function(s1, s2, z, n = 25){
+  s1 <- pmin(pmax(s1, 0), 1); s2 <- pmin(pmax(s2, 0), 1 - s1)
+  i <- pmin(floor(s1 * n), n - 1); j <- pmin(floor(s2 * n), n - 1 - i)
+  up <- (s1 * n - i) + (s2 * n - j) >= 1 & (i + j) < (n - 1)
+  tibble(i, j, up, z) %>% group_by(i, j, up) %>%
+    summarize(n_users = n(), z = if(mean(is.na(z)) > .5) NA_real_ else mean(z, na.rm = TRUE), .groups = "drop") %>%
+    mutate(cell = row_number()) %>% rowwise() %>%
+    reframe(cell, n_users, z,
+            s1 = if(up) c(i + 1, i, i + 1) / n else c(i, i + 1, i) / n,
+            s2 = if(up) c(j, j + 1, j + 1) / n else c(j, j, j + 1) / n) %>%
+    mutate(x = ternary_xy(s1, s2)$x, y = ternary_xy(s1, s2)$y)
+}
+
+ternary_base <- function(cells){
   ggplot() +
-    geom_polygon(data = poly, aes(x, y, group = cell, fill = n_users), colour = NA) +
-    { if(!is.null(thr)) geom_segment(data = thr, aes(x, y, xend = xend, yend = yend), linetype = 2, colour = "black") } +
-    geom_path(data = tri, aes(x, y)) +
-    annotate("text", x = c(0, 1, .5), y = c(-.05, -.05, sqrt(3) / 2 + .05),
-             label = c("Catalogue", "Delegated", "Archive"), size = 5) +
-    scale_fill_count(trans = "log10") +
-    coord_equal(xlim = c(-.12, 1.12), ylim = c(-.1, sqrt(3) / 2 + .1), clip = "off") +
-    theme_void() + theme(plot.margin = margin(10, 10, 10, 10)) +
-    labs(fill = "Users",
-         caption = str_glue("Each user = shares of plays by family (triangular bins, {n} per side).",
-                            "{if(is.na(t)) '' else paste0(' Dashed lines: share = ', t, '.')} EXPLORATORY."))
+    geom_polygon(data = cells, aes(x, y, group = cell, fill = z, alpha = n_users)) +
+    geom_path(data = tibble(x = c(0, 1, .5, 0), y = c(0, 0, sqrt(3) / 2, 0)), aes(x, y)) +
+    scale_fill_gradient(low = archive_colours[["One big playlist"]], high = archive_colours[["Distillation"]], limits = c(0, 1),
+                        na.value = "grey35", breaks = c(0, .5, 1),
+                        labels = c("all one big playlist", "half", "all distillation"), name = "Archive users of the cell") +
+    scale_alpha_continuous(trans = "log10", range = c(.25, 1), name = "Users") +
+    guides(fill = guide_colourbar(order = 1, title.position = "top"), alpha = guide_legend(order = 2, title.position = "top", override.aes = list(fill = "grey35"))) +
+    coord_equal(xlim = c(-.15, 1.15), ylim = c(-.1, sqrt(3) / 2 + .1), clip = "off") +
+    theme_void(base_size = 13) +
+    theme(legend.position = "bottom", plot.margin = margin(10, 10, 10, 10), legend.key.width = grid::unit(2.2, "lines"), legend.spacing.x = grid::unit(3, "lines"),
+          plot.title = element_text(size = 16, margin = margin(b = 10)))
 }

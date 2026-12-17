@@ -580,6 +580,8 @@ list(
                                     repository = "local", format = "file"),
   tar_target(gg_regimes_shares_ternary, plot_regimes_shares_ternary(user_regimes, regime_params),
                                     repository = "local", format = "file"),
+  tar_target(gg_regimes_archive_ternary, plot_regimes_archive_ternary(user_regimes, regime_params),
+                                    repository = "local", format = "file"),
   # Not used in the paper (2026-12-17):
   # tar_target(gg_regimes_shares_pairs, plot_regimes_shares_pairs(user_regimes, regime_params),
   #                                   repository = "local", format = "file"),

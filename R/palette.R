@@ -33,6 +33,9 @@ category_colours <- c("Genre" = "#1F7F70", "Period" = "#43BBA7", "Artist" = "#A5
                       "Context" = "#4A3E0B", "Person" = "#7D6C22", "Event" = "#C4B67C",
                       "Mood" = "#8A3F4E", "Top" = "#B76271", "Moment" = "#DDAAB3")
 
+# The two archive regimes (ternary plot): not used for any other variable
+archive_colours <- c("One big playlist" = "#5A2A6E", "Distillation" = "#C9D13B")
+
 # Liked or not: greys (two well-separated lines: no need for a hue)
 liked_colours <- c("Liked at first play" = "grey15", "Never liked" = "grey60")
 
