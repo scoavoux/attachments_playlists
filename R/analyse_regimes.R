@@ -528,7 +528,7 @@ regimes_shares_users <- function(user_regimes, params){
 plot_regimes_shares <- function(user_regimes, params, filename = "output/regimes_shares_hist.png"){
   set_ggplot_options()
   lab <- c(share_archive = "Archive\n(favourites + own playlists)", share_catalogue = "Catalogue\n(self-directed)",
-           share_delegated = "Delegated\n(algorithmic + editorial)", share_other = "Other / unknown\n(share of all plays)")
+           share_delegated = "Delegated\n(algorithmic + editorial)")
   h <- regimes_shares_users(user_regimes, params) %>%
     select(all_of(names(lab))) %>% pivot_longer(everything(), names_to = "share") %>%
     mutate(share = factor(lab[share], levels = lab))
@@ -536,9 +536,9 @@ plot_regimes_shares <- function(user_regimes, params, filename = "output/regimes
     geom_histogram(binwidth = .02, boundary = 0) +
     { if(!is.na(params$t_main)) geom_vline(xintercept = params$t_main, linetype = 2) } +
     facet_wrap(~share, nrow = 1) +
-    labs(x = "Share of plays (archive / catalogue / delegated: among plays of known family)", y = "Users",
-         caption = str_glue("Users with >= {params$min_plays} plays, whole window. Dashed line: main threshold t = {params$t_main}. EXPLORATORY."))
-  ggsave(filename, gg, width = 14, height = 4)
+    labs(x = "Share of plays (among plays of known family)", y = "Users",
+         caption = str_glue("Users with >= {params$min_plays} plays, whole window. Dashed line: main threshold t = {params$t_main}."))
+  ggsave(filename, gg, width = 11, height = 4)
   filename
 }
 
