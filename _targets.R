@@ -254,7 +254,7 @@ misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
   like_dynamics_numbers = like_dynamics_numbers,
   liked_listening_numbers = liked_listening_numbers,
   regimes_numbers = regimes_numbers,
-  sorting_numbers = sorting_numbers,
+  # sorting_numbers = sorting_numbers,   # mixture model removed (2026-12-17), see the targets below
   playlist_types_numbers = playlist_types_numbers,
   sample_numbers = sample_numbers)))
 dir.create("data/temp", recursive = TRUE, showWarnings = FALSE)
@@ -584,23 +584,25 @@ list(
   # tar_target(regimes_interview_check, validate_regimes_interviews(user_regimes, interviewee_map),
   #                                   repository = "local"),
 
-  # Inscription (sorting) regimes, EXPLORATORY (R/analyse_sorting.R) ------
-  tar_target(sorting_snapshot,      make_sorting_snapshot(user_regimes, playlists_raw, playlist_membership_file,
-                                                          sorting_params),
-                                    format = "rds"),
-  tar_target(monthly_like_activity, make_monthly_like_activity(streams_file)),
-  tar_target(user_sorting,          make_user_sorting(sorting_snapshot, monthly_like_activity, user_play_profiles,
-                                                      user_regimes, sorting_params),
-                                    format = "rds"),
-  tar_target(sorting_mixture,       fit_sorting_mixture(user_sorting, sorting_params),
-                                    format = "rds"),
-  tar_target(sorting_summary,       summarise_sorting(user_sorting, sorting_mixture, users_playlists, sorting_params),
-                                    format = "rds", repository = "local"),
-  tar_target(gg_sorting_profiles,   plot_sorting_profiles(sorting_summary),
-                                    repository = "local", format = "file"),
-  tar_target(gg_sorting_x_regimes,  plot_sorting_x_regimes(sorting_summary),
-                                    repository = "local", format = "file"),
-  tar_target(sorting_numbers,       misc_sorting(sorting_summary, sorting_params), repository = "local"),
+  # Inscription (sorting) regimes: REMOVED from the analysis (2026-12-17). The Gaussian mixture finds no clear
+  # groups (BIC still rising at the largest G tried, 9; median ARI 0.65 across subsamples). The code stays in
+  # R/analyse_sorting.R; to run it again, uncomment these targets and sorting_numbers in misc_numbers.
+  # tar_target(sorting_snapshot,      make_sorting_snapshot(user_regimes, playlists_raw, playlist_membership_file,
+  #                                                         sorting_params),
+  #                                   format = "rds"),
+  # tar_target(monthly_like_activity, make_monthly_like_activity(streams_file)),
+  # tar_target(user_sorting,          make_user_sorting(sorting_snapshot, monthly_like_activity, user_play_profiles,
+  #                                                     user_regimes, sorting_params),
+  #                                   format = "rds"),
+  # tar_target(sorting_mixture,       fit_sorting_mixture(user_sorting, sorting_params),
+  #                                   format = "rds"),
+  # tar_target(sorting_summary,       summarise_sorting(user_sorting, sorting_mixture, users_playlists, sorting_params),
+  #                                   format = "rds", repository = "local"),
+  # tar_target(gg_sorting_profiles,   plot_sorting_profiles(sorting_summary),
+  #                                   repository = "local", format = "file"),
+  # tar_target(gg_sorting_x_regimes,  plot_sorting_x_regimes(sorting_summary),
+  #                                   repository = "local", format = "file"),
+  # tar_target(sorting_numbers,       misc_sorting(sorting_summary, sorting_params), repository = "local"),
 
   # Every number quoted in the papers/slides (notes/numbers_provenance.md) ------
   misc_numbers_target,
