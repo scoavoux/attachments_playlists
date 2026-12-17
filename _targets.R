@@ -166,11 +166,8 @@ regime_params <- list(
   denom_main = "known",  # shares among plays of known family ("other" excluded) ...
   denoms = c("known", "all"), # ... and, for robustness, among all plays
   t2 = 0.7,              # archive -> big playlist: favourites share of archive plays >= t2 ...
-  eff_big = 2,           # ... or effective number of playlists played < eff_big
-  eff_dist = 3,          # archive -> distillation: effective number of playlists played >= eff_dist ...
-  n_pl_dist = 3,         # ... and/or >= n_pl_dist own playlists with >= N plays
-  dist_rule = "and",     # "and", "or", "eff" (eff_dist only), "npl" (n_pl_dist only)
-  n_min_plays_pl = 20,   # N, whole window
+  eff_big = 2,           # ... or effective number of playlists played < eff_big; archive -> distillation: all others
+  n_min_plays_pl = 20,   # N of the feature "own playlists with >= N plays", whole window
   n_min_plays_pl_year = 10, # N, per calendar year
   min_plays = 1000,      # users with fewer plays (whole window) are "insufficient_data"
   min_plays_year = 500,  # same, per calendar year

@@ -73,8 +73,9 @@
 #      flow      : share_delegated >= t
 #      archive   : share_archive >= t, split as before into
 #                  big_playlist : fav_share_own >= t2 OR eff_n_pl < eff_big
-#                  distillation : eff_n_pl >= eff_dist {and|or} n_pl_ge_N >= n_pl_dist
-#                  archive_other: the rest of archive users
+#                  distillation : the rest of archive users, i.e. archive plays spread over several own playlists
+#                  (2026-12-17: includes the former "archive_other", users between 2 and 3 effective playlists or
+#                  with fewer than 3 regularly played ones; same profile as distillation on a smaller scale)
 #      catalogue : share_catalogue >= t
 #      mixed     : none of the three >= t.
 #    If t < 0.5 two shares can both pass: the dominant one (argmax among those
@@ -318,7 +319,7 @@ compute_regime_features <- function(profiles, playlists_raw, params){
 }
 
 # Classification ------
-regime_levels <- c("flow", "catalogue", "big_playlist", "distillation", "archive_other", "mixed", "insufficient_data")
+regime_levels <- c("flow", "catalogue", "big_playlist", "distillation", "mixed", "insufficient_data")
 regime3_levels <- c("flow", "catalogue", "archive", "mixed", "insufficient_data")
 
 rule_label <- function(t) ifelse(is.na(t), "plurality", sprintf("t%.2f", t))
@@ -342,12 +343,7 @@ classify_regimes_3way <- function(features, t, denom = "known", params){
   insuff <- features$n_plays < min_pl | features$n_known == 0
   regime3 <- ifelse(n_qual == 0 | !is.finite(top_val), "mixed", c("archive", "catalogue", "flow")[top])
   big <- coalesce(features$fav_share_own >= p$t2, FALSE) | features$eff_n_pl < p$eff_big
-  d_eff <- features$eff_n_pl >= p$eff_dist
-  d_npl <- features$n_pl_ge_N >= p$n_pl_dist
-  dist <- switch(p$dist_rule, and = d_eff & d_npl, or = d_eff | d_npl, eff = d_eff, npl = d_npl,
-                 stop("regime_params$dist_rule must be 'and', 'or', 'eff' or 'npl'"))
-  regime <- case_when(regime3 != "archive" ~ regime3, big ~ "big_playlist", dist ~ "distillation",
-                      TRUE ~ "archive_other")
+  regime <- case_when(regime3 != "archive" ~ regime3, big ~ "big_playlist", TRUE ~ "distillation")
   tibble(hashed_id = features$hashed_id, period = features$period,
          rule = rule_label(t), threshold = t, denom = denom,
          regime = factor(ifelse(insuff, "insufficient_data", regime), levels = regime_levels),
@@ -582,7 +578,7 @@ plot_regimes_features <- function(user_regimes, filename = "output/regimes_featu
 }
 
 misc_regimes <- function(regimes_summary, user_regimes, params){
-  thr <- str_glue("EXPLORATORY three-way regimes (main: t = {params$t_main}, denominator = plays of {params$denom_main} family; t2 = {params$t2}, eff_big = {params$eff_big}, eff_dist = {params$eff_dist}, N = {params$n_min_plays_pl}, n_pl_dist = {params$n_pl_dist}, dist_rule = {params$dist_rule}, min_plays = {params$min_plays}, min_plays_year = {params$min_plays_year})")
+  thr <- str_glue("EXPLORATORY three-way regimes (main: t = {params$t_main}, denominator = plays of {params$denom_main} family; t2 = {params$t2}, eff_big = {params$eff_big}, N = {params$n_min_plays_pl}, min_plays = {params$min_plays}, min_plays_year = {params$min_plays_year})")
   s <- regimes_summary$shares
   main <- filter(s, is_main)
   pre <- function(level) ifelse(level == "coarse", "regime3", "regime")
@@ -644,7 +640,7 @@ validate_regimes_interviews <- function(user_regimes, file, filename = "output/r
 plot_regimes_bysocdem <- function(regimes_summary, filename = "output/regimes_by_socdem.png"){
   set_ggplot_options()
   regime_levels <- c(flow = "Flow", catalogue = "Catalogue", big_playlist = "One big playlist",
-                     distillation = "Distillation", archive_other = "Other archive", mixed = "Mixed")
+                     distillation = "Distillation", mixed = "Mixed")
   group_levels <- c("Men", "Women", "24-", "25-34", "35-44", "45-54", "55+",
                     "No high school", "High school", "College", "Graduate", "Q1", "Q2", "Q3", "Q4")
   d <- regimes_summary$shares %>%

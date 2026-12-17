@@ -399,7 +399,7 @@ plot_sorting_profiles <- function(sorting_summary, filename = "output/sorting_pr
 # Writes output/sorting_x_regimes.png.
 plot_sorting_x_regimes <- function(sorting_summary, filename = "output/sorting_x_regimes.png"){
   set_ggplot_options()
-  lev <- c("flow", "catalogue", "big_playlist", "distillation", "archive_other", "mixed")
+  lev <- c("flow", "catalogue", "big_playlist", "distillation", "mixed")
   d <- sorting_summary$crosstab %>% filter(level == "fine", play_regime %in% lev) %>%
     mutate(play_regime = factor(play_regime, levels = lev), solution = str_remove(solution, "^cluster_"))
   gg <- ggplot(d, aes(play_regime, factor(cluster), fill = share_of_cluster)) + geom_tile() +
