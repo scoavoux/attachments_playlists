@@ -46,11 +46,12 @@ plot_pl_annotations <- function(users_playlists){
     mutate(f = value/sum(value)) %>% 
     group_by(name, cat) %>% 
     summarize(m = mean(f, na.rm=TRUE))
-  gg <- d %>%  ggplot(aes(m, name, fill = name)) +
+  gg <- d %>%  ggplot(aes(m, name, fill = cat)) +
      geom_col() +
      facet_wrap(~cat, nrow=3, scales = "free_y") +
-     labs(x = "Average per-user share of labels", y="", fill = "") +
-     scale_fill_brewer(palette = "Set1")
+     labs(x = "Average per-user share of labels", y="") +
+     scale_fill_manual(values = family_colours) +
+     theme(legend.position = "none")
   
   filename <- str_glue("output/playlist_annotations_desc.png")
   ggsave(filename, gg)
@@ -81,7 +82,7 @@ plot_pl_annotations_bysocdem <- function(users_playlists){
       geom_col() +
       facet_grid(socdem~large_cat, scale = "free_y", space = "free_y") +
       labs(x = "Average per-user share of labels", y = "", fill = "") +
-      scale_fill_brewer(palette = "Set1")
+      scale_fill_manual(values = category_colours)
 
   filename <- str_glue("output/playlist_annotations_by_socdem.png")
   ggsave(filename, gg)
@@ -102,9 +103,11 @@ plot_typeplaylists_poisson <- function(users_playlists, family = c("poisson", "n
     str_remove("an_") %>% 
     recode_playlists(.what = "category") %>% 
     as.character()
-  gg <- modelplot(mod, coef_omit = "(Intercept)", coef_map = rev(coef_labels))
+  # one panel per coefficient, types on the axis: no need for nine colours
+  gg <- modelplot(mod, coef_omit = "(Intercept)", coef_map = coef_labels, facet = TRUE) +
+    theme(strip.text.y = element_text(angle = 0, hjust = 0))
   suffix <- c(poisson = "poisson", negbin = "negbin")[family]
   filename <- str_glue("output/type_playlist_{suffix}_reg.png")
-  ggsave(filename, gg)
+  ggsave(filename, gg, width = 8, height = 11)
   return(filename)
 }

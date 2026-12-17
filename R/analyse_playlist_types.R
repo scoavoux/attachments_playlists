@@ -2,9 +2,6 @@
 # share of users with each type, share of liked tracks by type, and plays by
 # playlist type (own playlists + other playlists played, incl. editorial).
 
-# Same colours as the other type figures (ggplot defaults in family order)
-family_colours <- c("Music-centered" = "#F8766D", "Context-centered" = "#00BA38", "User-centered" = "#619CFF")
-
 type_order <- c("genre", "artist", "period", "moment", "mood", "top", "context", "person", "event")
 family_short <- c("Music-centered" = "Music", "User-centered" = "User", "Context-centered" = "Context")
 
@@ -157,8 +154,8 @@ plot_type_prevalence <- function(type_prevalence_sim, filename = "output/playlis
     mutate(category = fct_inorder(category))
   gg <- ggplot(d, aes(share_users, category, fill = family)) +
     geom_col() +
-    geom_errorbar(aes(xmin = sim_lo, xmax = sim_hi), orientation = "y", width = .3, colour = "grey25") +
-    geom_point(aes(x = sim_mean), colour = "grey25", size = 1.2) +
+    geom_errorbar(aes(xmin = sim_lo, xmax = sim_hi), orientation = "y", width = .3, colour = "black") +
+    geom_point(aes(x = sim_mean), colour = "black", size = 1.2) +
     scale_fill_manual(values = family_colours) +
     facet_grid(family ~ ., scales = "free_y", space = "free_y") +
     scale_x_continuous(labels = scales::percent) +

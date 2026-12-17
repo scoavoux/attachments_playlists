@@ -434,6 +434,7 @@ plot_genre_diversity_by_type <- function(genre_div, filename = "output/genre_div
   gg <- ggplot(d, aes(value, category, fill = family)) +
     geom_boxplot(outlier.shape = NA) +
     (if(by_subset) facet_grid(subset ~ measure, scales = "free_x") else facet_wrap(~measure, scales = "free_x")) +
+    scale_fill_manual(values = family_colours) +
     labs(x = "", y = "", fill = "") +
     theme(legend.position = "bottom")
   ggsave(filename, gg, width = 10, height = ifelse(by_subset, 7, 4.5))

@@ -553,7 +553,7 @@ plot_regimes_shares <- function(user_regimes, params, dir = "output"){
     transmute(d, pair = "Catalogue vs delegated", x = share_catalogue, y = share_delegated))
   f3 <- file.path(dir, "regimes_shares_pairs.png")
   g3 <- ggplot(pr, aes(x, y)) + geom_bin_2d(binwidth = c(.025, .025)) +
-    scale_fill_viridis_c(trans = "log10") + facet_wrap(~pair) + coord_equal() +
+    scale_fill_count(trans = "log10") + facet_wrap(~pair) + coord_equal() +
     labs(x = "First share", y = "Second share", fill = "Users")
   ggsave(f3, g3, width = 13, height = 4.5)
   c(f1, f2, f3)
@@ -650,19 +650,17 @@ plot_regimes_bysocdem <- function(regimes_summary, filename = "output/regimes_by
   d <- regimes_summary$shares %>%
     filter(is_main, level == "fine", variable %in% c("gender", "age_cat", "degree", "isei_quartile"),
            regime %in% names(regime_levels)) %>%
-    mutate(regime = factor(regime_levels[regime], levels = rev(regime_levels)),
+    mutate(regime = factor(regime_levels[regime], levels = regime_levels),
            group = factor(group, levels = rev(intersect(group_levels, unique(group)))),
            variable = factor(variable, levels = c("gender", "age_cat", "degree", "isei_quartile"),
                              labels = c("Gender", "Age class", "Education", "ISEI")))
-  gg <- ggplot(d, aes(share, group, fill = regime)) +
+  gg <- ggplot(d, aes(share, group)) +
     geom_col() +
-    facet_grid(variable ~ ., scales = "free_y", space = "free_y") +
-    scale_x_continuous(labels = scales::percent) +
-    scale_fill_brewer(palette = "Set1", direction = -1, guide = guide_legend(reverse = TRUE)) +
-    labs(x = "Share of users", y = "", fill = "",
-         caption = "EXPLORATORY rule-based regimes (main threshold 0.4), users with >= 1,000 plays.") +
-    theme(legend.position = "bottom")
-  ggsave(filename, gg, width = 9, height = 7)
+    facet_grid(variable ~ regime, scales = "free_y", space = "free_y") +
+    scale_x_continuous(labels = scales::percent, n.breaks = 3) +
+    labs(x = "Share of users", y = "",
+         caption = "EXPLORATORY rule-based regimes (main threshold 0.4), users with >= 1,000 plays.")
+  ggsave(filename, gg, width = 12, height = 7)
   filename
 }
 
@@ -692,11 +690,11 @@ plot_ternary_bins <- function(share_archive, share_delegated, n = 25, t = NA){
   }
   ggplot() +
     geom_polygon(data = poly, aes(x, y, group = cell, fill = n_users), colour = NA) +
-    { if(!is.null(thr)) geom_segment(data = thr, aes(x, y, xend = xend, yend = yend), linetype = 2, colour = "grey30") } +
+    { if(!is.null(thr)) geom_segment(data = thr, aes(x, y, xend = xend, yend = yend), linetype = 2, colour = "black") } +
     geom_path(data = tri, aes(x, y)) +
     annotate("text", x = c(0, 1, .5), y = c(-.05, -.05, sqrt(3) / 2 + .05),
              label = c("Catalogue", "Delegated", "Archive"), size = 5) +
-    scale_fill_viridis_c(trans = "log10") +
+    scale_fill_count(trans = "log10") +
     coord_equal(xlim = c(-.12, 1.12), ylim = c(-.1, sqrt(3) / 2 + .1), clip = "off") +
     theme_void() + theme(plot.margin = margin(10, 10, 10, 10)) +
     labs(fill = "Users",

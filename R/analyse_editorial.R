@@ -142,6 +142,7 @@ plot_editorial_vs_users <- function(editorial_vs_users, filename = "output/edito
     geom_col(position = "dodge") +
     facet_grid(family ~ ., scales = "free_y", space = "free_y") +
     scale_x_continuous(labels = scales::percent) +
+    scale_fill_manual(values = playlist_source_colours) +
     labs(x = "Share of playlists with the label", y = "", fill = "")
   ggsave(filename, gg, width = 8, height = 6)
   filename

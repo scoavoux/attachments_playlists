@@ -287,13 +287,17 @@ plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "
     mutate(metric = factor(metric, levels = c("hazard", "share_at_risk", "share_likes"),
                            labels = c("P(like at play k | not liked before)",
                                       "Share of at-risk plays at k", "Share of likes at k")))
-  gg <- ggplot(long, aes(rank_num, value, colour = level)) +
+  ctx_lab <- ifelse(dim == "context_4", "Context of play k", "Source of play k")
+  gg <- ggplot(long, aes(rank_num, value, colour = level, linetype = level)) +
     geom_line() + geom_point(size = 1) +
     facet_wrap(~metric, scales = "free_y", nrow = 1) +
     scale_x_continuous(breaks = c(1, 5, 10, 15, mr), labels = c(1, 5, 10, 15, paste0(mr, "+"))) +
     scale_y_continuous(labels = scales::percent) +
+    scale_colour_manual(values = if(dim == "context_4") context_colours else source_colours) +
+    # "All" dashed: not a context, and close to the darkest blue
+    scale_linetype_manual(values = setNames(ifelse(levels(d$level) == "All", "dashed", "solid"), levels(d$level))) +
     labs(x = "Play rank k of the (user, song) pair", y = "",
-         colour = ifelse(dim == "context_4", "Context of play k", "Source of play k"),
+         colour = ctx_lab, linetype = ctx_lab,
          caption = str_glue("Left-censoring fixed; right-censoring: {v}"))
   ggsave(filename, gg, width = 12, height = 4.5)
   filename
@@ -356,6 +360,7 @@ plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m
     geom_point(data = filter(d, k %in% c(1, 2, 5, 10, 20, 50, 100))) +
     scale_x_log10(breaks = c(1, 2, 5, 10, 20, 50, 100)) +
     scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+    scale_colour_manual(values = liked_colours) +
     labs(x = str_glue("Number of plays {hz} (log scale)"),
          y = "Share of songs played at least x times", colour = NULL,
          caption = str_glue("User x song pairs{if(is.na(h)) '' else paste0(' first played at least ', h, ' months before the end of the data')}. Variant: {variant}.")) +
@@ -421,6 +426,7 @@ plot_replays_by_source <- function(replays_by_source, variant = "fixed_horizon_1
     geom_col() +
     scale_y_continuous(labels = scales::percent) +
     coord_flip() +
+    scale_fill_manual(values = source_colours) +
     labs(x = "", y = "Share of plays", fill = "Source of the play",
          caption = str_glue("Left-censoring fixed; right-censoring: {v}")) +
     guides(fill = guide_legend(reverse = TRUE))

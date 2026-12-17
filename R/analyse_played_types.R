@@ -80,6 +80,7 @@ plot_played_type_shares <- function(played_type_shares, filename = "output/playe
     geom_pointrange(aes(xmin = lo, xmax = hi), position = position_dodge(width = .7), size = .25) +
     facet_grid(family ~ ., scales = "free_y", space = "free_y") +
     scale_x_continuous(labels = scales::percent) +
+    scale_colour_manual(values = playlist_source_colours) +
     guides(colour = guide_legend(reverse = TRUE, nrow = 2)) +
     labs(x = "Share of plays from playlists (DSL-corrected, 95% interval)", y = NULL, colour = NULL,
          caption = "Plays of the control group from typed playlists, favourites excluded.\nA play can count for several types; an estimate can fall below 0 for a rare type.") +

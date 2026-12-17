@@ -224,6 +224,7 @@ plot_annotation_strategies <- function(scores, eval_set,
     geom_text(data = lowest, aes(x = hi, label = which), hjust = -0.15, size = 3, show.legend = FALSE) +
     facet_wrap(~ panel, ncol = 4) +
     scale_x_continuous(limits = c(NA, 1), breaks = seq(0, 1, .1)) +
+    scale_colour_manual(values = strategy_colours) +
     labs(x = "F1 (95% bootstrap interval)", y = "", colour = "",
          caption = paste0("Hand-coded titles (", eval_set, " set): ", unique(scores$n_titles),
                           " titles predicted by every strategy.")) +

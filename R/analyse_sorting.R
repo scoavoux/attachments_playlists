@@ -388,7 +388,7 @@ plot_sorting_profiles <- function(sorting_summary, filename = "output/sorting_pr
   gg <- ggplot(d, aes(cluster_lab, feature, fill = value)) + geom_tile() +
     geom_text(aes(label = sprintf("%.1f", value)), size = 2.6) +
     facet_wrap(~solution, scales = "free_x") +
-    scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b", midpoint = 0) +
+    scale_fill_signed() +
     labs(x = "Component (share of users)", y = "", fill = "Mean z",
          caption = "EXPLORATORY Gaussian mixture on inscription features (log counts, list structure); users with >= 1,000 plays.")
   ggsave(filename, gg, width = 12, height = 7)
@@ -405,7 +405,7 @@ plot_sorting_x_regimes <- function(sorting_summary, filename = "output/sorting_x
   gg <- ggplot(d, aes(play_regime, factor(cluster), fill = share_of_cluster)) + geom_tile() +
     geom_text(aes(label = scales::percent(share_of_cluster, accuracy = 1)), size = 2.6) +
     facet_wrap(~solution, scales = "free_y") +
-    scale_fill_gradient(low = "white", high = "#b2182b", labels = scales::percent) +
+    scale_fill_gradient(low = "white", high = "grey55", labels = scales::percent) +
     labs(x = "Play-based regime (main rule)", y = "Inscription component", fill = "Share of\ncomponent",
          caption = "EXPLORATORY. Rows sum to 100% (users classified in both typologies).") +
     theme(axis.text.x = element_text(angle = 30, hjust = 1))

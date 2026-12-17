@@ -242,6 +242,7 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
       filter(nlisten_at_clicked_love < 11) %>% 
       ggplot(aes(nlisten_at_clicked_love, f, fill = context_at_discovery2)) +
         geom_col(position = "dodge") +
+        scale_fill_manual(values = context_colours) +
         labs(x = "Play rank at the like (1 = liked at first play)", y = "", fill = "Context of first play") +
         scale_x_continuous(breaks = 1:10)
   }
@@ -442,6 +443,7 @@ plot_context_around_like <- function(context_around_like, filename = "output/con
   gg <- ggplot(d, aes(rel_rank, share, colour = context)) +
     geom_vline(xintercept = 0, linetype = 2) +
     geom_line() + geom_point() +
+    scale_colour_manual(values = context_colours) +
     facet_wrap(~like_type) +
     scale_y_continuous(labels = scales::percent) +
     labs(x = "Play rank relative to the like (0 = play at which the song is liked)",
@@ -471,6 +473,7 @@ plot_context_around_like_single <- function(context_around_like, .like_type = NU
   gg <- ggplot(d, aes(rel_rank, share, colour = context)) +
     geom_vline(xintercept = 0, linetype = 2) +
     geom_line() + geom_point() +
+    scale_colour_manual(values = context_colours) +
     scale_y_continuous(labels = scales::percent, limits = c(0, NA)) +
     labs(x = "Play rank relative to the like (0 = play at which the song is liked)",
          y = "Share of plays", colour = "Context of play") +
