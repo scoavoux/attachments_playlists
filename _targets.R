@@ -316,10 +316,11 @@ list(
              repository = "local", format = "file"),
   tar_target(gg_ltfsight,          plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "raw"), 
              repository = "local", format = "file"),
-  tar_target(gg_ltfsight_zoomed,   plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "raw", .zoomed = TRUE), 
-             repository = "local", format = "file"),
-  tar_target(gg_ltfsight_dev,      plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "by_device"),
-             repository = "local", format = "file"),
+  # Commented out 2026-12-17: only gg_ltfsight is kept, which now has an inset on the first ten plays
+  # tar_target(gg_ltfsight_zoomed,   plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "raw", .zoomed = TRUE), 
+  #            repository = "local", format = "file"),
+  # tar_target(gg_ltfsight_dev,      plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "by_device"),
+  #            repository = "local", format = "file"),
   tar_target(gg_replay_aft_loved,  plot_replay_after_loved(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon),
              repository = "local", format = "file"),
   # Observation window (global end = export date) and plays by context

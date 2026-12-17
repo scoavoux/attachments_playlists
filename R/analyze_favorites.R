@@ -226,12 +226,31 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
         labs(x = "Play rank at the like (1 = liked at first play)", y = "") +
         scale_x_continuous(breaks = 1:10)
     } else if(!.zoomed){
-      gg <- d %>% 
-        ggplot(aes(nlisten_at_clicked_love, weight = n)) +
-        geom_histogram() +
-        scale_y_log10(label = scales::comma, breaks = c(1, 10, 100, 1000, 10000, 100000, 1000000)) +
-        labs(x = "Play rank at the like (1 = liked at first play)", y = "",
-             caption = "Ranks above 500 are counted at 500.")
+      # Bars of 10 ranks, everything above 100 in the last one: on a log scale an empty bin is drawn as a bar
+      # going down and a bin with a single like is invisible, which happened in the sparse tail.
+      lab <- c(paste0(seq(1, 91, 10), "\u2013", seq(10, 100, 10)), "> 100")
+      main <- d %>% 
+        mutate(bin = factor(lab[pmin(ceiling(nlisten_at_clicked_love / 10), 11)], levels = lab)) %>% 
+        count(bin, wt = n, name = "likes")
+      # Inset: the first ten plays one by one, as a share of all the likes of the figure
+      inset <- d %>% 
+        count(nlisten_at_clicked_love, wt = n, name = "likes") %>% 
+        mutate(f = likes / sum(likes)) %>% 
+        filter(nlisten_at_clicked_love <= 10) %>% 
+        ggplot(aes(nlisten_at_clicked_love, f)) +
+        geom_col(width = .8) +
+        scale_x_continuous(breaks = 1:10) +
+        scale_y_continuous(labels = scales::percent) +
+        labs(title = "First ten plays (% of all likes)", x = NULL, y = NULL) +
+        theme(text = element_text(size = 11), plot.title = element_text(size = 12),
+              panel.grid.minor = element_blank(), panel.grid.major.x = element_blank(),
+              plot.background = element_rect(fill = "white", colour = "grey60"))
+      gg <- ggplot(main, aes(bin, likes)) +
+        geom_col(width = .9) +
+        scale_x_discrete(drop = FALSE) +
+        scale_y_log10(label = scales::comma, breaks = 10^(0:6)) +
+        annotation_custom(ggplotGrob(inset), xmin = 3.5, xmax = 11.6, ymin = 10^3.9, ymax = 10^6.1) +
+        labs(x = "Play rank at the like (1 = liked at first play)", y = "Likes (log scale)")
     }
   } else if(.what == "by_device"){
     gg <- d %>% 
@@ -248,7 +267,7 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
   }
   zoomed_char <- ifelse(.zoomed, "zoomed", "unzoomed")
   filename <- str_glue("output/like_at_first_sight_{.what}_{zoomed_char}{.suffix}.png")
-  ggsave(filename, gg)
+  if(.what == "raw" && !.zoomed) ggsave(filename, gg, width = 9, height = 6, bg = "white") else ggsave(filename, gg)
   return(filename)
 }
 
