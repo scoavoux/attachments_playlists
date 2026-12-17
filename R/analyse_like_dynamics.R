@@ -282,6 +282,11 @@ plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "
     mutate(level = factor(coalesce(lv[level], level), levels = unique(c(lv, sort(unique(level))))) %>% droplevels())
   mr <- max(d$rank_num)
   ctx_lab <- ifelse(dim == "context_4", "Context of play k", "Source of play k")
+  # Same sample as make_like_dynamics(): H = horizon in months of the variant (NA for "none")
+  H <- str_match(v, "^fixed_horizon_(\\d+)m$")[, 2]
+  cap <- "Songs first played more than a year after the user's first play"
+  cap <- if(is.na(H)) paste0(cap, ".") else
+    str_glue("{cap}\nand at least {H} months before the end of the data;\nplays and likes within {H} months of the first play.")
   gg <- ggplot(d, aes(rank_num, hazard, colour = level, linetype = level)) +
     geom_line() + geom_point(size = 1) +
     scale_x_continuous(breaks = c(1, 5, 10, 15, mr), labels = c(1, 5, 10, 15, paste0(mr, "+"))) +
@@ -292,7 +297,8 @@ plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "
     labs(title = "Chance of liking a song at its k-th play, if not liked before",
          x = "Play k of the song by the user", y = "Share of plays with a like",
          colour = ctx_lab, linetype = ctx_lab,
-         caption = str_glue("Left-censoring fixed; right-censoring: {v}"))
+         caption = cap) +
+    theme(plot.caption = element_text(hjust = 0))
   ggsave(filename, gg, width = 8, height = 5)
   filename
 }
