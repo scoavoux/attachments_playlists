@@ -270,6 +270,7 @@ summarise_like_hazard <- function(like_dynamics, filename = "output/like_hazard.
   res
 }
 
+# Chance of a like at play k among songs not liked before, by context of play k
 plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "context_4",
                              filename = "output/like_hazard.png"){
   set_ggplot_options()
@@ -280,26 +281,19 @@ plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "
     filter(.data$dim == "all" | dm != "context_4" | level %in% c("organic", "edito", "reco_algo")) %>%
     mutate(level = factor(coalesce(lv[level], level), levels = unique(c(lv, sort(unique(level))))) %>% droplevels())
   mr <- max(d$rank_num)
-  long <- d %>%
-    select(level, rank_num, hazard, share_at_risk, share_likes) %>%
-    pivot_longer(c(hazard, share_at_risk, share_likes), names_to = "metric") %>%
-    filter(!(metric != "hazard" & level == "All")) %>%
-    mutate(metric = factor(metric, levels = c("hazard", "share_at_risk", "share_likes"),
-                           labels = c("P(like at play k | not liked before)",
-                                      "Share of at-risk plays at k", "Share of likes at k")))
   ctx_lab <- ifelse(dim == "context_4", "Context of play k", "Source of play k")
-  gg <- ggplot(long, aes(rank_num, value, colour = level, linetype = level)) +
+  gg <- ggplot(d, aes(rank_num, hazard, colour = level, linetype = level)) +
     geom_line() + geom_point(size = 1) +
-    facet_wrap(~metric, scales = "free_y", nrow = 1) +
     scale_x_continuous(breaks = c(1, 5, 10, 15, mr), labels = c(1, 5, 10, 15, paste0(mr, "+"))) +
     scale_y_continuous(labels = scales::percent) +
     scale_colour_manual(values = if(dim == "context_4") context_colours else source_colours) +
     # "All" dashed: not a context, and close to the darkest blue
     scale_linetype_manual(values = setNames(ifelse(levels(d$level) == "All", "dashed", "solid"), levels(d$level))) +
-    labs(x = "Play rank k of the (user, song) pair", y = "",
+    labs(title = "Chance of liking a song at its k-th play, if not liked before",
+         x = "Play k of the song by the user", y = "Share of plays with a like",
          colour = ctx_lab, linetype = ctx_lab,
          caption = str_glue("Left-censoring fixed; right-censoring: {v}"))
-  ggsave(filename, gg, width = 12, height = 4.5)
+  ggsave(filename, gg, width = 8, height = 5)
   filename
 }
 

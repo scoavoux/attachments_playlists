@@ -534,9 +534,10 @@ list(
   tar_target(like_hazard,           summarise_like_hazard(like_dynamics), repository = "local"),
   tar_target(gg_like_hazard,        plot_like_hazard(like_hazard, censoring_main_variant),
                                     repository = "local", format = "file"),
-  tar_target(gg_like_hazard_source, plot_like_hazard(like_hazard, censoring_main_variant, dim = "source",
-                                                     filename = "output/like_hazard_by_source.png"),
-                                    repository = "local", format = "file"),
+  # Commented out 2026-12-17: only the figure by context is kept
+  # tar_target(gg_like_hazard_source, plot_like_hazard(like_hazard, censoring_main_variant, dim = "source",
+  #                                                    filename = "output/like_hazard_by_source.png"),
+  #                                   repository = "local", format = "file"),
   tar_target(never_liked_survival,  summarise_never_liked_survival(like_dynamics), repository = "local"),
   tar_target(gg_lasting_love,       plot_lasting_love(never_liked_survival, censoring_main_variant),
                                     repository = "local", format = "file"),
