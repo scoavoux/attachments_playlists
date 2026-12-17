@@ -574,10 +574,15 @@ list(
   # shares (main t + grid), qualification, medians, transitions, distributions
   tar_target(regimes_summary,       summarise_regimes(user_regimes, regimes_clusters, users_playlists, regime_params),
                                     format = "rds", repository = "local"),
-  tar_target(gg_regimes_features,   plot_regimes_features(user_regimes),
+  tar_target(gg_regimes_features,   plot_regimes_features(user_regimes, regime_params),
                                     repository = "local", format = "file"),
   tar_target(gg_regimes_shares,     plot_regimes_shares(user_regimes, regime_params),
                                     repository = "local", format = "file"),
+  tar_target(gg_regimes_shares_ternary, plot_regimes_shares_ternary(user_regimes, regime_params),
+                                    repository = "local", format = "file"),
+  # Not used in the paper (2026-12-17):
+  # tar_target(gg_regimes_shares_pairs, plot_regimes_shares_pairs(user_regimes, regime_params),
+  #                                   repository = "local", format = "file"),
   tar_target(regimes_numbers,       misc_regimes(regimes_summary, user_regimes, regime_params), repository = "local"),
   # Validation hook (needs interviewee_map_file, see above):
   # tar_target(interviewee_map,       interviewee_map_file, format = "file", repository = "local"),

@@ -519,61 +519,119 @@ summarise_regimes <- function(user_regimes, regimes_clusters, users_playlists, p
        share_dist = dist, share_stats = sstats, ari = regimes_clusters$ari, method = regimes_clusters$method)
 }
 
-# Distribution plots of the three shares (aggregates only: histograms and
-# 2-D binned counts). Writes output/regimes_shares_hist.png and
-# output/regimes_shares_ternary.png (ternary-style: each user is a point of the
-# simplex archive / catalogue / delegated, shown as counts per hexagon bin)
-# and output/regimes_shares_pairs.png (pairwise binned counts).
-plot_regimes_shares <- function(user_regimes, params, dir = "output"){
+# Users in the share plots
+regimes_shares_users <- function(user_regimes, params){
+  filter(user_regimes, period == "all", n_plays >= params$min_plays, n_known > 0)
+}
+
+# Histograms of the shares. Writes output/regimes_shares_hist.png.
+plot_regimes_shares <- function(user_regimes, params, filename = "output/regimes_shares_hist.png"){
   set_ggplot_options()
   lab <- c(share_archive = "Archive\n(favourites + own playlists)", share_catalogue = "Catalogue\n(self-directed)",
            share_delegated = "Delegated\n(algorithmic + editorial)", share_other = "Other / unknown\n(share of all plays)")
-  d <- user_regimes %>% filter(period == "all", n_plays >= params$min_plays, n_known > 0)
-  h <- d %>% select(all_of(names(lab))) %>% pivot_longer(everything(), names_to = "share") %>%
+  h <- regimes_shares_users(user_regimes, params) %>%
+    select(all_of(names(lab))) %>% pivot_longer(everything(), names_to = "share") %>%
     mutate(share = factor(lab[share], levels = lab))
-  f1 <- file.path(dir, "regimes_shares_hist.png")
-  g1 <- ggplot(h, aes(value)) +
+  gg <- ggplot(h, aes(value)) +
     geom_histogram(binwidth = .02, boundary = 0) +
     { if(!is.na(params$t_main)) geom_vline(xintercept = params$t_main, linetype = 2) } +
     facet_wrap(~share, nrow = 1) +
     labs(x = "Share of plays (archive / catalogue / delegated: among plays of known family)", y = "Users",
          caption = str_glue("Users with >= {params$min_plays} plays, whole window. Dashed line: main threshold t = {params$t_main}. EXPLORATORY."))
-  ggsave(f1, g1, width = 14, height = 4)
-  # Triangular binning in the simplex: every cell lies inside the triangle.
-  g2 <- plot_ternary_bins(d$share_archive, d$share_delegated, t = params$t_main)
-  f2 <- file.path(dir, "regimes_shares_ternary.png")
-  ggsave(f2, g2, width = 7.5, height = 7)
+  ggsave(filename, gg, width = 14, height = 4)
+  filename
+}
+
+# Each user is a point of the simplex archive / catalogue / delegated, counted in triangular bins: every cell lies
+# inside the triangle.
+plot_regimes_shares_ternary <- function(user_regimes, params, filename = "output/regimes_shares_ternary.png"){
+  set_ggplot_options()
+  d <- regimes_shares_users(user_regimes, params)
+  gg <- plot_ternary_bins(d$share_archive, d$share_delegated, t = params$t_main)
+  ggsave(filename, gg, width = 7.5, height = 7)
+  filename
+}
+
+# Pairwise binned counts of the three shares. Target commented out (2026-12-17).
+plot_regimes_shares_pairs <- function(user_regimes, params, filename = "output/regimes_shares_pairs.png"){
+  set_ggplot_options()
+  d <- regimes_shares_users(user_regimes, params)
   pr <- bind_rows(
     transmute(d, pair = "Archive vs delegated", x = share_archive, y = share_delegated),
     transmute(d, pair = "Archive vs catalogue", x = share_archive, y = share_catalogue),
     transmute(d, pair = "Catalogue vs delegated", x = share_catalogue, y = share_delegated))
-  f3 <- file.path(dir, "regimes_shares_pairs.png")
-  g3 <- ggplot(pr, aes(x, y)) + geom_bin_2d(binwidth = c(.025, .025)) +
+  gg <- ggplot(pr, aes(x, y)) + geom_bin_2d(binwidth = c(.025, .025)) +
     scale_fill_count(trans = "log10") + facet_wrap(~pair) + coord_equal() +
     labs(x = "First share", y = "Second share", fill = "Users")
-  ggsave(f3, g3, width = 13, height = 4.5)
-  c(f1, f2, f3)
+  ggsave(filename, gg, width = 13, height = 4.5)
+  filename
 }
 
-plot_regimes_features <- function(user_regimes, filename = "output/regimes_features.png"){
+# Three panels: A. prevalence of each regime, with its rule; B. the variables the rules use; C. supplementary
+# variables.
+# Boxes: quartiles and median; whiskers: 10th and 90th percentiles. The users beyond are not drawn: the counts are so
+# right-skewed that a few extreme users would flatten every box.
+plot_regimes_features <- function(user_regimes, params, filename = "output/regimes_features.png"){
   set_ggplot_options()
-  feats <- c(share_archive = "Archive share", share_catalogue = "Catalogue share",
-             share_delegated = "Delegated share", share_other = "Other / unknown share",
-             fav_share_own = "Favourites share of\narchive plays",
-             eff_n_pl = "Effective no. of\nplaylists played", n_pl_ge_N = "Own playlists with\n>= N plays",
-             n_personal_playlists = "No. of personal\nplaylists",
-             likes_per_1000 = "Likes per 1,000 plays", share_liked_in_other_pl = "Liked songs in another\nown playlist")
+  pct <- function(x) scales::percent(x, accuracy = 1)
+  t <- pct(params$t_main); t2 <- pct(params$t2)
+  # name and rule of each regime (classify_regimes_3way())
+  regime_names <- c(flow = "Flow", catalogue = "Catalogue", big_playlist = "One big playlist",
+                    distillation = "Distillation", mixed = "Mixed")
+  rules <- c(flow = str_glue("algorithmic + editorial plays ≥ {t}"),
+             catalogue = str_glue("self-directed plays ≥ {t}"),
+             big_playlist = str_glue("archive plays ≥ {t}; favourites ≥ {t2} of them\nor < {params$eff_big} effective playlists"),
+             distillation = str_glue("archive plays ≥ {t}; favourites < {t2} of them\nand ≥ {params$eff_big} effective playlists"),
+             mixed = str_glue("no share ≥ {t}"))
+  used <- c(share_delegated = "Delegated share\n(algorithmic + editorial)", share_catalogue = "Catalogue share\n(self-directed)",
+            share_archive = "Archive share\n(favourites + own playlists)",
+            fav_share_own = "Favourites share of\narchive plays", eff_n_pl = "Effective no. of\nplaylists played")
+  other <- c(n_personal_playlists = "No. of personal\nplaylists",
+             n_pl_ge_N = as.character(str_glue("Own playlists with\n≥ {params$n_min_plays_pl} plays")),
+             likes_per_1000 = "Likes per\n1,000 plays", share_liked_in_other_pl = "Share of liked songs also\nin another own playlist")
   d <- user_regimes %>% filter(period == "all", regime != "insufficient_data") %>%
-    select(hashed_id, regime, all_of(names(feats))) %>%
-    pivot_longer(-c(hashed_id, regime), names_to = "feature") %>%
-    filter(!is.na(value)) %>%
-    mutate(feature = factor(feats[feature], levels = feats), regime = droplevels(regime))
-  gg <- ggplot(d, aes(regime, value)) +
-    geom_boxplot(outlier.size = .3, outlier.alpha = .3) +
-    facet_wrap(~feature, scales = "free_y", ncol = 5) +
-    labs(x = "Regime (three-way typology, main threshold, EXPLORATORY)", y = "") +
-    theme(axis.text.x = element_text(angle = 30, hjust = 1))
-  ggsave(filename, gg, width = 14, height = 7)
+    mutate(regime = factor(regime_names[as.character(regime)], levels = rev(regime_names)))
+
+  prev <- d %>% count(regime, .drop = FALSE) %>% mutate(share = n / sum(n))
+  # Labels drawn as text, not as axis labels: name in bold, rule in plain, below it
+  lab <- tibble(regime = factor(regime_names, levels = rev(regime_names)), rule = as.character(rules),
+                y = as.integer(regime) + ifelse(str_detect(rule, "\n"), .15, 0))
+  lab_size <- 13 * .8 / .pt   # size of the axis text of theme_minimal(base_size = 13)
+  g_a <- ggplot(prev, aes(share, regime)) +
+    geom_col(width = .7) +
+    geom_text(aes(label = sprintf("%.1f%% (%s)", 100 * share, scales::comma(n))), hjust = -.1, size = 4) +
+    geom_text(data = lab, aes(x = -.003, y = y + .09, label = regime), hjust = 1, vjust = 0, size = lab_size, fontface = "bold", colour = "grey30") +
+    geom_text(data = lab, aes(x = -.003, y = y - .01, label = rule), hjust = 1, vjust = 1, size = lab_size, lineheight = .9, colour = "grey30") +
+    scale_x_continuous(labels = scales::percent, expand = expansion(0)) +
+    coord_cartesian(xlim = c(0, max(prev$share) * 1.2), clip = "off") +
+    labs(x = "Share of users (number of users)", y = NULL, title = "A. Prevalence") +
+    theme(axis.text.y = element_blank())
+
+  boxes <- function(feats, title){
+    b <- d %>% select(regime, all_of(names(feats))) %>%
+      pivot_longer(-regime, names_to = "feature") %>% filter(!is.na(value)) %>%
+      mutate(feature = factor(feats[feature], levels = feats)) %>%
+      group_by(feature, regime) %>%
+      summarize(q = list(quantile(value, c(.1, .25, .5, .75, .9), names = FALSE)), .groups = "drop") %>%
+      mutate(p10 = purrr::map_dbl(q, 1), p25 = purrr::map_dbl(q, 2), p50 = purrr::map_dbl(q, 3), p75 = purrr::map_dbl(q, 4), p90 = purrr::map_dbl(q, 5))
+    ggplot(b, aes(y = regime)) +
+      geom_boxplot(aes(xmin = p10, xlower = p25, xmiddle = p50, xupper = p75, xmax = p90),
+                   stat = "identity", orientation = "y", width = .6) +
+      facet_wrap(~feature, scales = "free_x", nrow = 1) +
+      expand_limits(x = 0) +
+      labs(x = NULL, y = NULL, title = title) +
+      theme(axis.text.y = element_text(face = "bold"))
+  }
+  g_b <- boxes(used, "B. Variables used to build the regimes")
+  g_c <- boxes(other, "C. Supplementary variables") +
+    labs(caption = str_glue("Users with >= {scales::comma(params$min_plays)} plays, whole window. If several shares reach {t}, the largest one counts.\n",
+                            "Boxes: quartiles and median; whiskers: 10th and 90th percentiles (more extreme users not shown)."))
+  # ggplotGrob() needs an open device to measure text: a null one (no Rplots.pdf); the margins absorb the difference
+  # in text width with the png
+  grDevices::pdf(NULL); on.exit(grDevices::dev.off())
+  fig <- gtable::gtable(widths = grid::unit(1, "npc"), heights = grid::unit(c(1.15, 1, 1.15), "null"))
+  for(i in 1:3) fig <- gtable::gtable_add_grob(fig, ggplotGrob(list(g_a, g_b, g_c)[[i]] + theme(plot.margin = margin(8, 15, 12, c(255, 30, 30)[i]))), t = i, l = 1)
+  ggsave(filename, fig, width = 14, height = 12, bg = "white")
   filename
 }
 
