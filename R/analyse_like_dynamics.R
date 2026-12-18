@@ -430,13 +430,13 @@ like_sample_caption <- function(variant, sample = NULL, level = "plays"){
   first <- "Songs first played more than a year after the user's first play"
   # how the likes made outside a play are treated (like_dynamics_sample())
   other <- if(is.null(sample)) "" else c(
-    dated_where_possible = "\nSongs liked outside a play: counted as not liked until the earliest date their place in the Favourites allows;\nleft out when it gives no date.",
+    dated_where_possible = "\nSongs liked outside a play: kept until the earliest possible date of the like,\nleft out when the Favourites list gives none.",
     all_removed = "\nSongs liked outside a play are left out.",
     all_kept = "\nSongs liked outside a play are counted as never liked.")[[sample]]
   # numbers of plays per song: only the other likes dated after the horizon are kept (as never liked)
   if(level == "pairs" && identical(sample, "dated_where_possible"))
     other <- if(is.na(h)) "\nSongs liked outside a play are left out." else
-      "\nSongs liked outside a play: never liked if their place in the Favourites puts the like after these months;\nleft out otherwise."
+      "\nSongs liked outside a play: never liked if the Favourites list dates the like later,\nleft out otherwise."
   if(is.na(h)) return(paste0(first, ".", other))
   paste0(first, "\nand at least ", h, " months before the end of the data;\n",
          "plays and likes within ", h, " months of the first play.", other)
@@ -466,7 +466,7 @@ plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "
          colour = ctx_lab, linetype = ctx_lab,
          caption = like_sample_caption(v, unique(like_hazard$sample))) +
     theme(plot.caption = element_text(hjust = 0))
-  ggsave(filename, gg, width = 8, height = 5)
+  ggsave(filename, gg, width = 8, height = 5.6)
   filename
 }
 
@@ -537,7 +537,7 @@ plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m
          y = "Share of songs played at least x times", colour = NULL,
          caption = like_sample_caption(variant, unique(never_liked_survival$sample), level = "pairs")) +
     theme(legend.position = "bottom", plot.caption = element_text(hjust = 0))
-  ggsave(filename, gg, width = 8, height = 5)
+  ggsave(filename, gg, width = 8, height = 5.6)
   filename
 }
 

@@ -346,7 +346,9 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
         scale_x_discrete(drop = FALSE) +
         scale_y_log10(label = scales::comma, breaks = 10^(0:6)) +
         annotation_custom(ggplotGrob(inset), xmin = 3.5, xmax = 11.6, ymin = 10^3.9, ymax = 10^6.1) +
-        labs(x = "Play rank at the like (1 = liked at first play)", y = "Likes (log scale)")
+        labs(x = "Play rank at the like (1 = liked at first play)", y = "Likes (log scale)",
+             caption = "Likes made while the song is playing.") +
+        theme(plot.caption = element_text(hjust = 0))
     }
   } else if(.what == "by_device"){
     gg <- d %>% 
