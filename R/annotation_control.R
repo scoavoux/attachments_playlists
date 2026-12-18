@@ -29,6 +29,8 @@ read_played_playlist_tracks <- function(f){
 
 # Top-5 artists of the given playlist ids: tibble(playlist_id, artists). Playlists file first (the source of the
 # validation eval sets), then the API tracklists for the ids it does not hold.
+# (2026-12-18: the ids are filtered BEFORE the tracklists are deduplicated, and the artists file is filtered on the
+# artists needed; the earlier version deduplicated the tracklists of the whole playlists file, 31 minutes.)
 playlist_top5_artists <- function(ids, played_titles_file, sources = genre_sources, memory_limit = "8GB", threads = 4L){
   ids <- unique(normid_r(ids))
   con <- duck_connect(memory_limit = memory_limit, threads = threads)
@@ -37,8 +39,9 @@ playlist_top5_artists <- function(ids, played_titles_file, sources = genre_sourc
   DBI::dbExecute(con, "CREATE TEMP TABLE ids AS SELECT DISTINCT CAST(playlist_id AS BIGINT) AS playlist_id FROM ids_r")
   DBI::dbExecute(con, sprintf("
     CREATE TEMP TABLE pt AS
-    SELECT p.playlist_id, u.pos, u.song_id FROM (SELECT DISTINCT playlist_id, tracks FROM read_parquet('%s')) p
-    SEMI JOIN ids ON p.playlist_id = ids.playlist_id,
+    SELECT p.playlist_id, u.pos, u.song_id
+    FROM (SELECT DISTINCT p0.playlist_id, p0.tracks FROM read_parquet('%s') p0
+          SEMI JOIN ids ON p0.playlist_id = ids.playlist_id) p,
     LATERAL (SELECT generate_subscripts(p.tracks.list, 1) AS pos, unnest(p.tracks.list).element AS song_id) u",
     s3_uri(playlists_key)))
   DBI::dbExecute(con, sprintf("
@@ -46,15 +49,18 @@ playlist_top5_artists <- function(ids, played_titles_file, sources = genre_sourc
     WITH sn AS (SELECT song_id, any_value(artist_id) AS artist_id FROM read_parquet('%s') WHERE song_id IN (SELECT song_id FROM pt) GROUP BY song_id),
     so AS (SELECT CAST(song_id AS BIGINT) AS song_id, any_value(CAST(artist_id AS BIGINT)) AS artist_id FROM read_parquet('%s')
            WHERE TRY_CAST(song_id AS BIGINT) IN (SELECT song_id FROM pt) GROUP BY 1),
-    ar AS (SELECT artist_id, any_value(name) AS name FROM read_parquet('%s') GROUP BY artist_id)
+    ar AS (SELECT artist_id, any_value(name) AS name FROM read_parquet('%s')
+           WHERE artist_id IN (SELECT artist_id FROM sn UNION SELECT artist_id FROM so) GROUP BY artist_id)
     SELECT pt.playlist_id, pt.pos, coalesce(ar.name, '') AS artist
     FROM pt LEFT JOIN sn USING (song_id) LEFT JOIN so ON pt.song_id = so.song_id
     LEFT JOIN ar ON ar.artist_id = coalesce(sn.artist_id, so.artist_id)",
     s3_uri(sources$songs_new), s3_uri(sources$songs_old), s3_uri(sources$artists_items)))
   have <- DBI::dbGetQuery(con, "SELECT DISTINCT playlist_id FROM tr")$playlist_id |> normid_r()
   api <- read_played_playlist_tracks(played_titles_file) |> filter(playlist_id %in% setdiff(ids, have))
-  duckdb::duckdb_register(con, "api_r", api |> mutate(playlist_id = as.numeric(playlist_id)))
-  DBI::dbExecute(con, "INSERT INTO tr SELECT CAST(playlist_id AS BIGINT), pos, coalesce(artist, '') FROM api_r")
+  if(nrow(api)){
+    duckdb::duckdb_register(con, "api_r", api |> mutate(playlist_id = as.numeric(playlist_id)))
+    DBI::dbExecute(con, "INSERT INTO tr SELECT CAST(playlist_id AS BIGINT), pos, coalesce(artist, '') FROM api_r")
+  }
   top <- DBI::dbGetQuery(con, "
     WITH c AS (SELECT playlist_id, artist, count(*) AS n, min(pos) AS first FROM tr WHERE artist <> '' GROUP BY ALL),
     r AS (SELECT *, row_number() OVER (PARTITION BY playlist_id ORDER BY n DESC, first) AS rk FROM c)

@@ -58,6 +58,13 @@ duck_connect <- function(memory_limit = "2GB",
                          temp_directory = "data/temp/duckdb_tmp"){
   require(DBI)
   require(duckdb)
+  # Machine settings (2026-12-18): when these environment variables are set (server: ~/.Renviron), they replace the
+  # values of every caller, which are laptop values. DuckDB reads the machine's memory and cores, not the limits of
+  # the container, so the server must set them. Not arguments of the targets: changing them reruns nothing.
+  #   DUCKDB_MEMORY_LIMIT (e.g. "60GB"), DUCKDB_THREADS (e.g. "12"), DUCKDB_TEMP_DIR (e.g. "/tmp/duckdb_tmp")
+  if(nzchar(Sys.getenv("DUCKDB_MEMORY_LIMIT"))) memory_limit <- Sys.getenv("DUCKDB_MEMORY_LIMIT")
+  if(nzchar(Sys.getenv("DUCKDB_THREADS")))      threads <- as.integer(Sys.getenv("DUCKDB_THREADS"))
+  if(nzchar(Sys.getenv("DUCKDB_TEMP_DIR")))     temp_directory <- Sys.getenv("DUCKDB_TEMP_DIR")
   # One subdirectory per connection: successive connections in the same R
   # process must not clean up each other's spill files.
   # (a counter, not sample.int(): drawing a random number would move the RNG of the caller, and its seeds)
@@ -86,6 +93,7 @@ duck_connect <- function(memory_limit = "2GB",
 # own, and they fill the disk). Called at the top of _targets.R and not in duck_connect(), which would rerun every
 # target that uses it. Folder names start with "c<pid>_"; folders of running processes are kept.
 clean_duckdb_tmp <- function(temp_directory = "data/temp/duckdb_tmp"){
+  if(nzchar(Sys.getenv("DUCKDB_TEMP_DIR"))) temp_directory <- Sys.getenv("DUCKDB_TEMP_DIR")
   if(!dir.exists("/proc/self")) return(invisible(character())) # no way to tell which processes run
   d <- list.files(temp_directory, pattern = "^c[0-9]+_", full.names = TRUE)
   pid <- sub("^c([0-9]+)_.*", "\\1", basename(d))
