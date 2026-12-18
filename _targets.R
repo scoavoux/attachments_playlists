@@ -51,6 +51,9 @@ output_dir <- file.path("output", sample_name)
 temp_dir   <- file.path("data/temp", sample_name)
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(temp_dir, recursive = TRUE, showWarnings = FALSE)
+# the local store must be this sample's (a project missing from _targets.yaml would fall back to _targets/)
+if(!identical(targets::tar_config_get("store"), paste0("_targets_", sample_name)))
+  stop("the local targets store is ", targets::tar_config_get("store"), ", expected _targets_", sample_name, ": check _targets.yaml")
 message(sprintf("Sample: %s | S3 store: %s | output: %s | local store: %s", sample_name, sample_prefix, output_dir,
                 targets::tar_config_get("store")))
 clean_duckdb_tmp()   # spill folders of crashed runs, which would fill the disk
@@ -236,6 +239,18 @@ sorting_params <- list(
   renewal_like_months = 0.5,    # renewal "active": share of active months with >= 1 like >= this ...
   renewal_new_pl = 1            # ... or >= this many new playlists per active year
 )
+# Parameters that must be the same in every sample for their numbers to be compared (hashed in the manifest each
+# sample publishes; R/analyse_sample_comparison.R). Add any new analysis parameter here.
+analysis_params <- list(
+  sample = sample_params[setdiff(names(sample_params), "sample")],
+  censoring_horizons = censoring_horizons, censoring_main_variant = censoring_main_variant,
+  genre_div = c(genre_div_min_tracks, genre_div_max_tracks, genre_div_min_coverage),
+  context_source_rules = context_source_rules, own_playlist_detail_pattern = own_playlist_detail_pattern,
+  context_detail_max_levels = context_detail_max_levels, hazard_max_rank = hazard_max_rank,
+  liked_listening_min_plays = liked_listening_min_plays, unlike_min_clicked = unlike_min_clicked,
+  like = list(like_main_sample, like_routes_windows, like_routes_figure_window, like_routes_around, like_routes_sample),
+  regime_params = regime_params, context_family_params = context_family_params,
+  annotation_strategy_main = annotation_strategies$args[1])
 # Hook: CSV (hashed_id, regime_qual) mapping interviewees to panel ids, if it
 # exists (unknown). Then uncomment the target regimes_interview_check.
 interviewee_map_file <- NULL
@@ -288,7 +303,8 @@ misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
   like_routes_numbers = like_routes_numbers,
   # sorting_numbers = sorting_numbers,   # mixture model removed (2026-12-17), see the targets below
   playlist_types_numbers = playlist_types_numbers,
-  sample_numbers = sample_numbers)))
+  sample_numbers = sample_numbers,
+  headline_numbers = misc_headline(headline_by_group))))
 
 list(
   # User data ------
@@ -300,6 +316,11 @@ list(
   # ids only: the stream extract and everything after it depend on `users`, not on the survey
   tar_target(users,                make_sample_users(sample_candidates)),
   tar_target(user_groups,          make_user_groups(sample_candidates)),
+  # Subpopulation sample (non-sharers): the users and playlists of its frame sample (all respondents), to keep the
+  # strata of the annotation input the same as in the frame (R/annotation_control.R). NULL otherwise.
+  tar_target(frame_users,          make_frame_users(sample_candidates, sample_params), format = "rds"),
+  tar_target(frame_playlists_raw,  if(is.null(frame_users)) NULL else make_playlist_data(users = frame_users, automatic_favourites_file),
+                                   format = "rds"),
   tar_target(sample_numbers,       summarise_sample(sample_candidates, users, sample_params)),
   # ISEI: frozen snapshot (make_isei_data() needs an interactive Google login).
   # Re-read every run (cheap); downstream only reruns if the snapshot changed.
@@ -444,7 +465,8 @@ list(
   tar_target(annotation_production_input, build_annotation_input(playlists_raw, played_playlists,
                                       annotation_input_files[names(annotation_input_keys) == "played_titles"], editorial_raw_file,
                                       automatic_favourites_file,
-                                      dest = paste0("data/annotation/production/annotation_input_", sample_params$sample, ".csv")),
+                                      dest = paste0("data/annotation/production/annotation_input_", sample_params$sample, ".csv"),
+                                      frame_playlists_raw = frame_playlists_raw),
                                     format = "file", repository = "local"),
   # Playlists of this sample's input without a label yet: the input of the next batch run (see the function)
   tar_target(annotation_todo_file,  write_annotation_todo(annotation_production_input, annotation_production_labels,
@@ -712,6 +734,19 @@ list(
   # tar_target(gg_sorting_x_regimes,  plot_sorting_x_regimes(sorting_summary),
   #                                   repository = "local", format = "file"),
   # tar_target(sorting_numbers,       misc_sorting(sorting_summary, sorting_params), repository = "local"),
+
+  # Comparison of the samples (R/analyse_sample_comparison.R) ------
+  # headline statistics of this sample: whole sample, groups of declared sharing (survey), strata common to the samples
+  tar_target(headline_by_group,     summarise_headline_by_group(users, user_groups, user_regimes, liked_listening, streams_file,
+                                                                playlists, users_playlists, favourite_songs, played_playlists,
+                                                                dsl_gold, dsl_sheets$own, regime_params,
+                                                                min_plays_liked = liked_listening_min_plays),
+                                    repository = "local"),
+  # this sample's numbers and manifest on S3, then the samples side by side (reads S3 at every run)
+  tar_target(misc_numbers_published, publish_misc_numbers(misc_numbers, sample_name, analysis_params, nrow(users)),
+                                    format = "file", repository = "local"),
+  tar_target(sample_comparison,     compare_samples(misc_numbers_published, sample_name),
+                                    repository = "local", cue = tar_cue("always")),
 
   # Every number quoted in the papers/slides (notes/numbers_provenance.md) ------
   misc_numbers_target,

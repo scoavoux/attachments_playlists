@@ -90,6 +90,13 @@ make_sample_users <- function(sample_candidates){
     arrange(hashed_id)
 }
 
+# Users of the frame sample of a subpopulation sample (non-sharers: all the respondents of the "respondents" sample),
+# built from the same candidates with the frame's rule. NULL when the sample is its own frame.
+make_frame_users <- function(sample_candidates, params){
+  if(params$sample != "nonsharers") return(NULL)
+  sample_candidates %>% filter(in_survey, !is.na(share_fr), share_fr >= params$min_share_fr) %>% select(hashed_id) %>% arrange(hashed_id)
+}
+
 # Declared sharing of the users of the sample (target `user_groups`): hashed_id, account_users, single_user.
 # All NA in the control group. Not an input of the stream extract.
 make_user_groups <- function(sample_candidates){

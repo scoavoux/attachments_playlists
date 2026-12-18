@@ -81,9 +81,18 @@ playlist_file_titles <- function(ids){
     as_tibble() |> mutate(playlist_id = normid_r(playlist_id)) |> distinct(playlist_id, .keep_all = TRUE)
 }
 
+# frame_playlists_raw (a sample that is a subpopulation of another one, e.g. non-sharers among respondents): the
+# playlists of ALL the users of the frame sample. Their own playlists are "personal" in the frame's input, where the
+# validation samples were drawn, so they must not become "friends" here when a user of this sample plays the
+# playlist of a frame user who is outside it (a sharer): such plays are left out, as the plays by other members of
+# a member's own playlist are in every sample (counted in the message below and in plays_other_of_own).
 build_annotation_input <- function(playlists_raw, played_playlists, played_titles_file, editorial_raw_file,
-                                   automatic_favourites_file, dest = "data/annotation/control/annotation_input.csv"){
+                                   automatic_favourites_file, dest = "data/annotation/control/annotation_input.csv",
+                                   frame_playlists_raw = NULL){
   auto <- read_csv(automatic_favourites_file, col_types = cols(.default = "c"))$playlist_id |> normid_r()
+  frame_own <- if(is.null(frame_playlists_raw)) character() else
+    frame_playlists_raw |> filter_personal_playlists() |> filter(ok_playlist_title(title)) |>
+      pull(playlist_id) |> normid_r() |> unique()
   own <- playlists_raw |> filter_personal_playlists() |>
     transmute(playlist_id = normid_r(playlist_id), title, stratum = "personal", n_plays = NA_real_, n_users = NA_real_) |>
     filter(ok_playlist_title(title)) |> distinct(playlist_id, .keep_all = TRUE)
@@ -91,6 +100,12 @@ build_annotation_input <- function(playlists_raw, played_playlists, played_title
   ed <- read_csv(editorial_raw_file, col_types = cols(.default = "c")) |> transmute(pid = normid_r(id), title_ed = title) |>
     distinct(pid, .keep_all = TRUE)
   oth <- played_playlists$other |> mutate(pid = normid_r(pid)) |> filter(!pid %in% own$playlist_id, !pid %in% auto)
+  if(length(frame_own)){
+    out_frame <- oth$pid %in% frame_own
+    message(sprintf("played-from playlists owned by a user of the frame sample outside this sample: %d ids, %.0f plays (left out)",
+                    sum(out_frame), sum(oth$n_plays[out_frame])))
+    oth <- oth[!out_frame, ]
+  }
   pf <- playlist_file_titles(oth$pid) |> rename(pid = playlist_id, title_pf = title)
   other <- oth |> left_join(fetched, by = "pid") |> left_join(ed, by = "pid") |> left_join(pf, by = "pid") |>
     mutate(stratum = case_when(is_editorial_scraped | !is.na(title_ed) ~ "editorial",

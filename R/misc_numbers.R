@@ -38,7 +38,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
                               sorting_numbers = NULL, playlist_types_numbers = NULL,
                               liked_listening_numbers = NULL, sample_numbers = NULL,
-                              like_routes_numbers = NULL){
+                              like_routes_numbers = NULL, headline_numbers = NULL){
   out <- list()
   add <- function(df, source) out[[length(out) + 1]] <<-
     mutate(df, name = as.character(name), value = as.numeric(value), description = as.character(description),
@@ -243,6 +243,9 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
   # Inscription (sorting) regimes, EXPLORATORY (R/analyse_sorting.R)
   if(!is.null(sorting_numbers))
     add(sorting_numbers, "sorting_numbers (user_sorting, sorting_mixture, sorting_summary; EXPLORATORY)")
+
+  # Headline statistics by group of users and by common stratum (R/analyse_sample_comparison.R)
+  if(!is.null(headline_numbers)) add(headline_numbers, "headline_numbers (headline_by_group)")
 
   res <- bind_rows(out)
   dups <- res$name[duplicated(res$name)]

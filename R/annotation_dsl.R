@@ -49,8 +49,10 @@ build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
   smp <- purrr::map(sample_files, function(f){
     d <- read_csv(f, col_types = cols(.default = "c"))
     if(!"pi" %in% names(d)) d$pi <- NA_character_
-    d |> transmute(sample_id, playlist_id, pi = as.numeric(pi)) }) |> bind_rows()
-  if(anyDuplicated(smp$sample_id)) stop("a sample id is in two sample files")
+    d |> transmute(sample_id, playlist_id, pi = as.numeric(pi)) }) |> bind_rows() |>
+    # the round-2 file repeats the editorial rows of the first draw: same id, same playlist
+    distinct(sample_id, playlist_id, .keep_all = TRUE)
+  if(anyDuplicated(smp$sample_id)) stop("a sample id points to two playlists in the sample files")
   no_corr <- tibble(title_norm = character(), category = character(), value = integer(), reason = character())
   out <- purrr::map(final_files, function(f){
     sh <- sub(paste0("^validation_(.*)_", coder, "_final\\.csv$"), "\\1", basename(f))
