@@ -45,7 +45,12 @@ plot_pl_annotations <- function(users_playlists){
     group_by(hashed_id) %>% 
     mutate(f = value/sum(value)) %>% 
     group_by(name, cat) %>% 
-    summarize(m = mean(f, na.rm=TRUE))
+    summarize(m = mean(f, na.rm=TRUE), .groups = "drop") %>% 
+    # Same ordering as plot_type_prevalence(): families Music, User, Context;
+    # within a family, largest bar on top
+    mutate(cat = factor(cat, levels = c("Music-centered", "User-centered", "Context-centered"))) %>% 
+    arrange(cat, m) %>% 
+    mutate(name = fct_inorder(as.character(name)))
   gg <- d %>%  ggplot(aes(m, name, fill = cat)) +
      geom_col() +
      facet_wrap(~cat, nrow=3, scales = "free_y") +
