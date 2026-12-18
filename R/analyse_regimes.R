@@ -95,7 +95,7 @@ regime_families <- c("archive", "catalogue", "delegated", "other")
 # Track membership of the respondents' playlists (incl. favourites) ------
 # Local parquet: hashed_id, pid (normalised playlist id), is_fav, song_id
 # (BIGINT). Reads the tracks column of the playlists file on S3 (<= 285 MB).
-make_playlist_membership_file <- function(playlists_raw, path = "data/temp/playlist_membership"){
+make_playlist_membership_file <- function(playlists_raw, path = temp_path("playlist_membership")){
   unlink(path, recursive = TRUE)
   dir.create(path, recursive = TRUE, showWarnings = FALSE)
   # Filter to the respondents' playlists BEFORE unnesting the track lists, no
@@ -129,7 +129,7 @@ read_editorial_playlist_ids <- function(file){
 # playlists), family_if_editorial_id (context_id = an editorial playlist), and
 # a readable family_rule. Writes output/context_detail_mapping.csv (the only
 # writer of that file).
-make_context_family_mapping <- function(context_mapping, params, filename = "output/context_detail_mapping.csv"){
+make_context_family_mapping <- function(context_mapping, params, filename = out_path("context_detail_mapping.csv")){
   unk <- params$unknown_id_context_4
   m <- context_mapping %>%
     mutate(is_playlist_ctx = str_detect(context_detail, regex(params$playlist_ctx, ignore_case = TRUE)) &
@@ -260,7 +260,7 @@ make_user_play_profiles <- function(streams_file, context_family_map, playlists_
 
 # Realised plays per family, by (context_4, detail) and overall. Writes
 # output/context_family_plays.csv.
-summarise_context_family_plays <- function(profiles, filename = "output/context_family_plays.csv"){
+summarise_context_family_plays <- function(profiles, filename = out_path("context_family_plays.csv")){
   d <- profiles$by_ctx
   res <- bind_rows(
     d %>% group_by(family) %>% summarize(n_plays = sum(n_plays), .groups = "drop") %>%
@@ -425,7 +425,7 @@ bimodality_coefficient <- function(x){
 # regimes_transitions_stability.csv, regimes_share_distribution.csv,
 # regimes_share_stats.csv, regimes_clusters.csv.
 summarise_regimes <- function(user_regimes, regimes_clusters, users_playlists, params,
-                              filename = "output/regimes_summary.csv"){
+                              filename = out_path("regimes_summary.csv")){
   out <- function(x) str_replace(filename, "_summary\\.csv$", x)
   socdem <- users_playlists %>% select(hashed_id, gender, age_cat, degree, isei_quartile, n_play_2023) %>%
     mutate(volume_quartile = ifelse(is.na(n_play_2023), NA, paste0("Q", dplyr::ntile(n_play_2023, 4)))) %>%
@@ -525,7 +525,7 @@ regimes_shares_users <- function(user_regimes, params){
 }
 
 # Histograms of the shares. Writes output/regimes_shares_hist.png.
-plot_regimes_shares <- function(user_regimes, params, filename = "output/regimes_shares_hist.png"){
+plot_regimes_shares <- function(user_regimes, params, filename = out_path("regimes_shares_hist.png")){
   set_ggplot_options()
   lab <- c(share_archive = "Archive\n(favourites + own playlists)", share_catalogue = "Catalogue\n(self-directed)",
            share_delegated = "Delegated\n(algorithmic + editorial)")
@@ -550,7 +550,7 @@ ternary_users <- function(user_regimes, params){
 }
 
 # 1. All users: the three shares of plays, with the borders, names and prevalence of the regimes
-plot_regimes_shares_ternary <- function(user_regimes, params, filename = "output/regimes_shares_ternary.png"){
+plot_regimes_shares_ternary <- function(user_regimes, params, filename = out_path("regimes_shares_ternary.png")){
   set_ggplot_options()
   d <- ternary_users(user_regimes, params)
   pct <- function(r) sprintf("%.1f%%", 100 * mean(d$regime == r))
@@ -580,7 +580,7 @@ plot_regimes_shares_ternary <- function(user_regimes, params, filename = "output
 
 # 2. Archive users only: the archive split into favourites and own playlists, which is what separates one big
 # playlist from distillation
-plot_regimes_archive_ternary <- function(user_regimes, params, filename = "output/regimes_archive_ternary.png"){
+plot_regimes_archive_ternary <- function(user_regimes, params, filename = out_path("regimes_archive_ternary.png")){
   set_ggplot_options()
   ar <- ternary_users(user_regimes, params) %>% filter(!is.na(distil))
   top <- sqrt(3) / 2
@@ -598,7 +598,7 @@ plot_regimes_archive_ternary <- function(user_regimes, params, filename = "outpu
 }
 
 # Pairwise binned counts of the three shares. Target commented out (2026-12-17).
-plot_regimes_shares_pairs <- function(user_regimes, params, filename = "output/regimes_shares_pairs.png"){
+plot_regimes_shares_pairs <- function(user_regimes, params, filename = out_path("regimes_shares_pairs.png")){
   set_ggplot_options()
   d <- regimes_shares_users(user_regimes, params)
   pr <- bind_rows(
@@ -620,7 +620,7 @@ plot_regimes_shares_pairs <- function(user_regimes, params, filename = "output/r
 # table and on all like clicks: the share of favourites also in another own playlist, and the unlike ratio
 # (unliked songs / number expected for clicks of the same year; 1 = as all users). Without it, the panel shows the
 # click-based share used until 2026-12-18.
-plot_regimes_features <- function(user_regimes, params, unlikes = NULL, filename = "output/regimes_features.png"){
+plot_regimes_features <- function(user_regimes, params, unlikes = NULL, filename = out_path("regimes_features.png")){
   set_ggplot_options()
   pct <- function(x) scales::percent(x, accuracy = 1)
   t <- pct(params$t_main); t2 <- pct(params$t2)
@@ -740,7 +740,7 @@ misc_regimes <- function(regimes_summary, user_regimes, params){
 # mapping exists is unknown; do not build one from personal data. To use: set
 # `interviewee_map_file` in _targets.R and uncomment the target
 # `regimes_interview_check`.
-validate_regimes_interviews <- function(user_regimes, file, filename = "output/regimes_interview_check.csv"){
+validate_regimes_interviews <- function(user_regimes, file, filename = out_path("regimes_interview_check.csv")){
   m <- readr::read_csv(file, show_col_types = FALSE)
   if(!all(c("hashed_id", "regime_qual") %in% names(m)))
     stop("interviewee_map_file needs columns hashed_id, regime_qual; found: ", paste(names(m), collapse = ", "))
@@ -753,7 +753,7 @@ validate_regimes_interviews <- function(user_regimes, file, filename = "output/r
 # Regime shares by social group (main rule, fine regimes), same layout as
 # output/playlist_annotations_by_socdem.png. Writes
 # output/regimes_by_socdem.png.
-plot_regimes_bysocdem <- function(regimes_summary, filename = "output/regimes_by_socdem.png"){
+plot_regimes_bysocdem <- function(regimes_summary, filename = out_path("regimes_by_socdem.png")){
   set_ggplot_options()
   regime_levels <- c(flow = "Flow", catalogue = "Catalogue", big_playlist = "One big playlist",
                      distillation = "Distillation", mixed = "Mixed")

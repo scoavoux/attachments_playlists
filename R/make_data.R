@@ -15,28 +15,47 @@ make_survey_data <- function(){
 
 
 # Analysis sample ------
-# Decision 2026-11-30 (Samuel + JSB): streams and playlists are analysed on the
-# CONTROL group (users randomly sampled among Deezer users, flag
-# is_in_control_group in the group file), not on the survey respondents
-# (self-selected into the survey). Control users who are also respondents are
-# KEPT (random sample), whatever pay_offer. "Located in France" = share of
-# plays with country = 'FR' >= params$min_share_fr in the streams_short part-
-# files (calibration 2026-11-30, scripts/control_group_audit.R: 99.6% of
-# respondents with survey country FR have >= 90% of FR plays).
-# params$sample = "respondents" gives back the previous sample (survey,
-# complete, country FR) and its socio-demographic analyses.
+# Three samples (params$sample), built the same way and each with its own targets project (store, output folder):
+#   "control"      the control group (flag is_in_control_group of the group file): users drawn among the users
+#                  solicited for the survey, not surveyed. Main sample from 2026-11-30 to 2026-12-18; now the
+#                  appendix on selection. Members who are also respondents are kept.
+#   "respondents"  the survey respondents (complete answers, survey country FR)
+#   "nonsharers"   the respondents who declare a single user of their account (params$single_user_values of the
+#                  survey variable params$sharing_var): the MAIN sample since 2026-12-18 (notes/sample_switch_plan.md)
+# For the three, "located in France" = share of plays with country = 'FR' >= params$min_share_fr in the
+# streams_short part- files (calibration 2026-11-30, scripts/control_group_audit.R: 99.6% of respondents with survey
+# country FR have >= 90% of FR plays). Until 2026-12-18 the respondents' sample was the survey as it is, without
+# this rule, and `users` held every survey variable (so that any change to one rebuilt the stream extract).
 group_key <- "records_w3/survey/RECORDS_hashed_user_group.parquet"
+sample_names <- c("control", "respondents", "nonsharers")
+sample_uses_survey <- function(sample) sample %in% c("respondents", "nonsharers")
 
-# One row per control-group member: is_respondent, pay_offer, number of
-# listened plays and share of them from France in `country_files` (NA if the
-# user has no play there). `kept` = in the analysis sample.
-make_sample_candidates <- function(country_files, params){
+# Declared number of users of the account, from the survey (one row per respondent of `survey`):
+# account_users (ordered: 1 < 2 < 3 < more than 3; NA when the answer is empty) and single_user.
+make_survey_sharing <- function(survey, params){
+  v <- as.character(survey[[params$sharing_var]])
+  lev <- c("1", "2", "3", "plus de 3")
+  if(length(setdiff(unique(v[!is.na(v) & v != ""]), lev)))
+    stop("unexpected values of ", params$sharing_var, ": ", paste(setdiff(unique(v), lev), collapse = ", "))
+  tibble(hashed_id = survey$hashed_id,
+         account_users = factor(if_else(v == "", NA_character_, v), levels = lev,
+                                labels = c("1", "2", "3", "more than 3"), ordered = TRUE),
+         single_user = !is.na(v) & v %in% params$single_user_values)
+}
+
+# One row per member of the sample's base in the group file (control group members, or respondents): is_respondent,
+# is_in_control_group, pay_offer, number of listened plays and share of them from France in `country_files` (NA if
+# the user has no play there), in_survey (complete answer, survey country FR), account_users and single_user (NA
+# outside the survey), and `kept` = in the analysis sample.
+make_sample_candidates <- function(country_files, params, survey = NULL){
+  stopifnot(params$sample %in% sample_names)
+  base <- if(params$sample == "control") "is_in_control_group" else "is_respondent"
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   sql <- sprintf("
     WITH ctl AS (
-      SELECT hashed_id, is_respondent, pay_offer
-      FROM read_parquet('%s') WHERE is_in_control_group),
+      SELECT hashed_id, is_respondent, is_in_control_group, pay_offer
+      FROM read_parquet('%s') WHERE %s),
     fr AS (
       SELECT hashed_id, count(*) AS n_plays_country,
              avg(CASE WHEN country = 'FR' THEN 1.0 ELSE 0.0 END) AS share_fr
@@ -44,41 +63,76 @@ make_sample_candidates <- function(country_files, params){
       WHERE is_listened = 1 AND hashed_id IN (SELECT hashed_id FROM ctl)
       GROUP BY hashed_id)
     SELECT ctl.*, CAST(fr.n_plays_country AS INTEGER) AS n_plays_country, fr.share_fr
-    FROM ctl LEFT JOIN fr USING (hashed_id)", s3_uri(group_key), sql_file_list(country_files))
-  tibble::as_tibble(DBI::dbGetQuery(con, sql)) %>%
-    mutate(kept = !is.na(share_fr) & share_fr >= params$min_share_fr)
+    FROM ctl LEFT JOIN fr USING (hashed_id)", s3_uri(group_key), base, sql_file_list(country_files))
+  d <- tibble::as_tibble(DBI::dbGetQuery(con, sql))
+  if(anyDuplicated(d$hashed_id)) stop("a user is on two rows of the group file")
+  located <- !is.na(d$share_fr) & d$share_fr >= params$min_share_fr
+  if(!sample_uses_survey(params$sample))
+    return(mutate(d, in_survey = NA, account_users = factor(NA, levels = c("1", "2", "3", "more than 3"), ordered = TRUE),
+                  single_user = NA, kept = located))
+  if(is.null(survey)) stop("the sample '", params$sample, "' needs the survey")
+  sh <- make_survey_sharing(survey, params)
+  if(anyDuplicated(sh$hashed_id)) stop("a respondent is on two rows of the survey")
+  miss <- setdiff(sh$hashed_id, d$hashed_id)
+  if(length(miss)) warning(length(miss), " survey respondents are not flagged is_respondent in the group file: left out")
+  d <- d %>% left_join(sh, by = "hashed_id") %>% mutate(in_survey = hashed_id %in% sh$hashed_id)
+  kept <- located & d$in_survey
+  if(params$sample == "nonsharers") kept <- kept & d$single_user %in% TRUE
+  mutate(d, kept = kept)
 }
 
-# The analysis sample (target `users`). For "control": one row per kept user
-# (hashed_id, is_respondent, pay_offer, share_fr), no survey variables. For
-# "respondents": the survey data as before.
-make_sample_users <- function(survey, sample_candidates, params){
-  if(params$sample == "respondents") return(survey)
-  stopifnot(params$sample == "control")
-  sample_candidates %>% filter(kept) %>% select(-kept)
+# The analysis sample (target `users`): one row per kept user, IDS ONLY (hashed_id, is_respondent,
+# is_in_control_group, pay_offer, n_plays_country, share_fr), for the three samples. No survey variable: the stream
+# extract and everything after it depend on `users`. Survey variables come from `survey` or `user_groups`.
+make_sample_users <- function(sample_candidates){
+  sample_candidates %>% filter(kept) %>%
+    select(hashed_id, is_respondent, is_in_control_group, pay_offer, n_plays_country, share_fr) %>%
+    arrange(hashed_id)
+}
+
+# Declared sharing of the users of the sample (target `user_groups`): hashed_id, account_users, single_user.
+# All NA in the control group. Not an input of the stream extract.
+make_user_groups <- function(sample_candidates){
+  sample_candidates %>% filter(kept) %>% select(hashed_id, account_users, single_user) %>% arrange(hashed_id)
 }
 
 # Sample flow, for misc_numbers.
 summarise_sample <- function(sample_candidates, users, params){
-  if(params$sample == "respondents")
-    return(tibble(name = "sample_n_users", value = nrow(users),
-                  description = "Users in the analysis sample (survey respondents, complete, country FR)"))
   sc <- sample_candidates
-  tibble(name = c("sample_n_control", "sample_n_control_respondents", "sample_n_control_no_plays",
-                  "sample_n_control_below_fr_threshold", "sample_n_users", "sample_share_kept",
-                  "sample_min_share_fr", "sample_n_users_pay_offer", "sample_n_users_respondents"),
-         value = c(nrow(sc), sum(sc$is_respondent), sum(is.na(sc$share_fr)),
-                   sum(!is.na(sc$share_fr) & !sc$kept), nrow(users), nrow(users) / nrow(sc),
-                   params$min_share_fr, sum(users$pay_offer), sum(users$is_respondent)),
-         description = c("Control group members (group file)",
-                         "Control group members who are also survey respondents",
-                         "Control group members with no listened play in the country files",
-                         str_glue("Control group members with < {params$min_share_fr} of plays from France"),
-                         "Users in the analysis sample (control group, located in France)",
-                         "Share of control group members kept",
-                         "Threshold: minimum share of plays from France",
-                         "Users in the sample with pay_offer = TRUE",
-                         "Users in the sample who are also survey respondents"))
+  base <- if(params$sample == "control") "Control group members" else "Respondents (group file)"
+  out <- tibble(
+    name = c("sample_n_base", "sample_n_base_respondents", "sample_n_base_control", "sample_n_base_no_plays",
+             "sample_n_base_below_fr_threshold", "sample_n_users", "sample_share_kept",
+             "sample_min_share_fr", "sample_n_users_pay_offer", "sample_n_users_respondents", "sample_n_users_control"),
+    value = c(nrow(sc), sum(sc$is_respondent), sum(sc$is_in_control_group), sum(is.na(sc$share_fr)),
+              sum(!is.na(sc$share_fr) & sc$share_fr < params$min_share_fr), nrow(users), nrow(users) / nrow(sc),
+              params$min_share_fr, sum(users$pay_offer), sum(users$is_respondent), sum(users$is_in_control_group)),
+    description = c(str_glue("{base}"),
+                    str_glue("{base} who are survey respondents (group file flag)"),
+                    str_glue("{base} who are in the control group"),
+                    str_glue("{base} with no listened play in the country files"),
+                    str_glue("{base} with < {params$min_share_fr} of plays from France"),
+                    str_glue("Users in the analysis sample ({params$sample})"),
+                    str_glue("Share of the base kept in the analysis sample"),
+                    "Threshold: minimum share of plays from France",
+                    "Users in the sample with pay_offer = TRUE",
+                    "Users in the sample who are survey respondents (group file flag)",
+                    "Users in the sample who are in the control group"))
+  if(sample_uses_survey(params$sample)){
+    loc <- !is.na(sc$share_fr) & sc$share_fr >= params$min_share_fr
+    au <- table(sc$account_users[sc$in_survey & loc], useNA = "no")
+    out <- bind_rows(out, tibble(
+      name = c("sample_n_base_in_survey", "sample_n_in_survey_located", "sample_n_in_survey_located_single_user",
+               paste0("sample_n_in_survey_located_account_users_", c("1", "2", "3", "more_than_3"))),
+      value = c(sum(sc$in_survey), sum(sc$in_survey & loc), sum(sc$in_survey & loc & sc$single_user %in% TRUE),
+                as.numeric(au[c("1", "2", "3", "more than 3")])),
+      description = c("Respondents with a complete answer and survey country FR",
+                      "... of whom located in France (share of plays)",
+                      "... of whom declaring a single user of the account",
+                      paste0("Complete, located respondents declaring ", c("1 user", "2 users", "3 users", "more than 3 users"),
+                             " of the account"))))
+  }
+  out
 }
 
 # Number of song plays per user in the "short" (2023) stream files.

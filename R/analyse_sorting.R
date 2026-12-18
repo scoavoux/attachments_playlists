@@ -62,7 +62,7 @@ make_sorting_snapshot <- function(user_regimes, playlists_raw, playlist_membersh
   # a local parquet (COPY, no table in memory); (2) all aggregates run in
   # n_buckets passes over users (hash of hashed_id), reading both parquets
   # directly, without temp tables.
-  fav_path <- "data/temp/sorting_favorites.parquet"
+  fav_path <- temp_path("sorting_favorites.parquet")
   con <- duck_connect(memory_limit = "2GB", threads = 2)
   on.exit({ DBI::dbDisconnect(con, shutdown = TRUE); unlink(fav_path) })
   DBI::dbExecute(con, "SET http_timeout = 60000; SET http_retries = 5;")
@@ -378,7 +378,7 @@ sorting_feature_labels <- c(z_log_n_liked_songs = "Liked songs", z_log_n_saved_a
 
 # Heatmap: mean standardised mixture feature per cluster, one panel per
 # solution. Writes output/sorting_profiles.png.
-plot_sorting_profiles <- function(sorting_summary, filename = "output/sorting_profiles.png"){
+plot_sorting_profiles <- function(sorting_summary, filename = out_path("sorting_profiles.png")){
   set_ggplot_options()
   p <- sorting_summary$profiles
   d <- p %>% filter(stat == "mean", str_starts(feature, "z_")) %>%
@@ -397,7 +397,7 @@ plot_sorting_profiles <- function(sorting_summary, filename = "output/sorting_pr
 
 # Inscription component x play-based regime (fine), share of each component.
 # Writes output/sorting_x_regimes.png.
-plot_sorting_x_regimes <- function(sorting_summary, filename = "output/sorting_x_regimes.png"){
+plot_sorting_x_regimes <- function(sorting_summary, filename = out_path("sorting_x_regimes.png")){
   set_ggplot_options()
   lev <- c("flow", "catalogue", "big_playlist", "distillation", "mixed")
   d <- sorting_summary$crosstab %>% filter(level == "fine", play_regime %in% lev) %>%

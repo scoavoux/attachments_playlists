@@ -21,7 +21,7 @@ personal_types_long <- function(playlists){
 # multi-label playlists) and family_any (share with >= 1 label of the family).
 # Shares are DSL-corrected (R/annotation_dsl.R, type_shares_dsl), with their 95%
 # interval (lo, hi); share_pred is the share of the production labels alone.
-make_playlist_types_table <- function(desc_stats, type_shares_dsl, filename = "output/playlist_types_table.csv"){
+make_playlist_types_table <- function(desc_stats, type_shares_dsl, filename = out_path("playlist_types_table.csv")){
   cats <- desc_stats$cats
   dsl <- type_shares_dsl
   per_cat <- dsl %>% filter(outcome %in% type_order) %>%
@@ -56,7 +56,7 @@ make_playlist_types_table <- function(desc_stats, type_shares_dsl, filename = "o
 # 2. Share of users with >= 1 playlist of each type, among users with >= 1
 # annotated personal playlist; same by family; and co-occurrence of families
 # (share of users with family A who also have family B).
-summarise_type_prevalence <- function(playlists, filename = "output/playlist_types_prevalence.csv"){
+summarise_type_prevalence <- function(playlists, filename = out_path("playlist_types_prevalence.csv")){
   u <- personal_types_long(playlists) %>%
     group_by(hashed_id, category) %>% summarize(has = any(value == 1), .groups = "drop") %>%
     mutate(family = family_short[as.character(recode_playlists(category, .what = "large_cat"))])
@@ -92,7 +92,7 @@ summarise_type_prevalence <- function(playlists, filename = "output/playlist_typ
 # playlists per user, a small FOR already makes "at least one" likely, so this is an upper-side scenario for types
 # the model misses, not a correction.
 simulate_type_prevalence <- function(playlists, dsl_gold, type_prevalence, B = 200, seed = 20261216,
-                                     filename = "output/playlist_types_prevalence_sensitivity.csv"){
+                                     filename = out_path("playlist_types_prevalence_sensitivity.csv")){
   long <- personal_types_long(playlists) %>% distinct(hashed_id, pid, category, .keep_all = TRUE)
   lab <- long %>% distinct(pid, category, .keep_all = TRUE) %>% select(pid, category, pred = value)
   g <- dsl_gold %>% filter(sheet == "personal_ctl") %>% distinct(playlist_id, .keep_all = TRUE) %>%
@@ -144,7 +144,7 @@ simulate_type_prevalence <- function(playlists, dsl_gold, type_prevalence, B = 2
 
 # Bars: share of playlist makers with >= 1 playlist of the type (production labels); whiskers: 95% range of the
 # sensitivity simulation (simulate_type_prevalence), point: its mean.
-plot_type_prevalence <- function(type_prevalence_sim, filename = "output/playlist_types_prevalence.png"){
+plot_type_prevalence <- function(type_prevalence_sim, filename = out_path("playlist_types_prevalence.png")){
   set_ggplot_options()
   d <- type_prevalence_sim$by_type %>% filter(level == "category") %>%
     mutate(family = factor(family, levels = c("Music", "User", "Context"),
@@ -173,7 +173,7 @@ plot_type_prevalence <- function(type_prevalence_sim, filename = "output/playlis
 # since unliked (a like click on the song, and the song is no longer in the favourites). Only likes made while
 # playing can be seen as unliked: a lower bound.
 summarise_liked_share_by_type <- function(playlists, playlist_membership_file, favorites, like_clicks_file = NULL,
-                                          filename = "output/playlist_types_liked_share.csv"){
+                                          filename = out_path("playlist_types_liked_share.csv")){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   ptl <- personal_types_long(playlists)
@@ -214,7 +214,7 @@ summarise_liked_share_by_type <- function(playlists, playlist_membership_file, f
   res
 }
 
-plot_liked_share_by_type <- function(liked_share, filename = "output/playlist_types_liked_share.png"){
+plot_liked_share_by_type <- function(liked_share, filename = out_path("playlist_types_liked_share.png")){
   set_ggplot_options()
   d <- liked_share %>% filter(level == "category") %>%
     mutate(family = factor(family, levels = c("Music", "User", "Context"),
@@ -303,7 +303,7 @@ make_played_playlists <- function(streams_file, context_family_map, playlists_ra
 # we would need to fetch (titles via the Deezer API) and annotate to cover the
 # rest. Writes output/played_playlists_scope.csv.
 summarise_played_playlists_scope <- function(played_playlists, playlists, editorial,
-                                             filename = "output/played_playlists_scope.csv"){
+                                             filename = out_path("played_playlists_scope.csv")){
   own <- played_playlists$own
   ann <- personal_types_long(playlists) %>% distinct(hashed_id, pid)
   own_typed <- own %>% filter(!is_fav) %>% semi_join(ann, by = c("hashed_id", "pid"))

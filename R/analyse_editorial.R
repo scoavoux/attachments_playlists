@@ -112,7 +112,7 @@ summarise_editorial_misc <- function(editorial, groups = editorial_groups){
 # Users vs editorial, one row per category/family. Users: share of annotated
 # personal playlists with the label (per playlist) and per-user average share.
 compare_editorial_users <- function(editorial_shares, desc_stats, group = "deezer_owned",
-                                    filename = "output/editorial_vs_users.csv"){
+                                    filename = out_path("editorial_vs_users.csv")){
   u <- desc_stats$cats %>%
     select(category, users_per_playlist = share_of_playlists, users_peruser_avg = peruser_avg_share_of_labels)
   e <- editorial_shares %>%
@@ -126,7 +126,7 @@ compare_editorial_users <- function(editorial_shares, desc_stats, group = "deeze
   res
 }
 
-plot_editorial_vs_users <- function(editorial_vs_users, filename = "output/editorial_vs_users.png"){
+plot_editorial_vs_users <- function(editorial_vs_users, filename = out_path("editorial_vs_users.png")){
   set_ggplot_options()
   d <- editorial_vs_users %>%
     filter(category %in% editorial_categories) %>%

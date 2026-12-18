@@ -174,7 +174,7 @@ fav_order_play_labels <- c(played_in_bracket = "Played around the like", first_p
 #  - benchmark_width: the same for location = between, by width of the bracket;
 #  - inverted       : songs between two anchors, by whether the two anchors are in the wrong order for the list;
 #  - click_count    : anchors by number of like clicks and time between the first and the last.
-summarise_fav_order <- function(fav_order_check, filename = "output/fav_order_check.csv"){
+summarise_fav_order <- function(fav_order_check, filename = out_path("fav_order_check.csv")){
   u <- fav_order_check$users; loc <- fav_order_check$location; bins <- fav_order_check$bins
   q <- function(x, p) if(length(x)) unname(quantile(x, p, na.rm = TRUE)) else NA_real_
   users <- u %>% group_by(user_class) %>%
@@ -217,7 +217,7 @@ summarise_fav_order <- function(fav_order_check, filename = "output/fav_order_ch
 }
 
 # What each part of the favourites list is made of, oldest likes on the left (users of one class)
-plot_fav_order_rank <- function(fav_order, user_class = "ordered", filename = "output/fav_order_rank.png"){
+plot_fav_order_rank <- function(fav_order, user_class = "ordered", filename = out_path("fav_order_rank.png")){
   set_ggplot_options()
   cl <- user_class
   d <- fav_order %>% filter(table == "rank_bins", .data$user_class == cl) %>%
@@ -240,7 +240,7 @@ plot_fav_order_rank <- function(fav_order, user_class = "ordered", filename = "o
 }
 
 # Songs between two dated likes: were they played around the date of their like? Anchors (like click seen) as benchmark
-plot_fav_order_bracket <- function(fav_order, user_class = "ordered", filename = "output/fav_order_bracket.png"){
+plot_fav_order_bracket <- function(fav_order, user_class = "ordered", filename = out_path("fav_order_bracket.png")){
   set_ggplot_options()
   cl <- user_class
   pl <- fav_order_play_labels[names(fav_order_play_labels) != "never_played"] # not_played songs are left out
@@ -302,7 +302,7 @@ summarise_like_routes_prototype <- function(fav_order, user_class = "ordered", w
 }
 
 plot_like_routes_prototype <- function(fav_order, user_class = "ordered", windows = c(1, 7),
-                                       filename = "output/like_routes_prototype.png"){
+                                       filename = out_path("like_routes_prototype.png")){
   set_ggplot_options()
   routes <- c(click = "Liked\nwhile playing", played_around = "Played around\nthe like", not_played_around = "Not played\naround the like")
   details <- c("all", "First played later", "Played earlier", "Never played")

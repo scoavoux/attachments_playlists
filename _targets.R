@@ -1,13 +1,29 @@
 library(targets)
 library(tarchetypes)
 
-# Analysis sample (R/make_data.R, make_sample_candidates()). Decision
-# 2026-11-30: "control" = control group (random sample of Deezer users), kept if
-# >= min_share_fr of their plays are from France. "respondents" = the previous
-# sample (survey respondents, complete, country FR), with the
-# socio-demographic targets (SES analyses dropped from the paper for now).
-sample_params <- list(sample = "control", min_share_fr = 0.9)
-use_survey    <- sample_params$sample == "respondents"
+# Analysis sample (R/make_data.R, make_sample_candidates(); notes/sample_switch_plan.md). Decision 2026-12-18:
+#   "nonsharers"   MAIN sample: survey respondents who declare a single user of their account
+#   "respondents"  all survey respondents (appendix, and sharers against non-sharers)
+#   "control"      the control group (appendix on selection; main sample from 2026-11-30 to 2026-12-18)
+# The three are built the same way (group file + survey + at least min_share_fr of plays from France).
+# The sample is the targets project: set the environment variable TAR_PROJECT before tar_make(), tar_read()...
+#   Sys.setenv(TAR_PROJECT = "nonsharers"); targets::tar_make()
+# Each project has its own S3 store (prefix below), local store (_targets_<sample>/, see _targets.yaml), output
+# folder (output/<sample>/) and temporary folder (data/temp/<sample>/): running a sample never touches another's files.
+sample_s3_prefixes <- c(control = "attachments_playlists_control", respondents = "attachments_playlists",
+                        nonsharers = "attachments_playlists_nonsharers")
+sample_name <- Sys.getenv("TAR_PROJECT")
+if(!sample_name %in% names(sample_s3_prefixes))
+  stop("Set the environment variable TAR_PROJECT to one of: ", paste(names(sample_s3_prefixes), collapse = ", "),
+       " (the analysis sample; e.g. Sys.setenv(TAR_PROJECT = \"nonsharers\")). It is \"", sample_name, "\".")
+sample_params <- list(sample = sample_name, min_share_fr = 0.9,
+                      # declared number of users of the account (survey): the values that make a non-sharer
+                      sharing_var = "C_account_nUsers", single_user_values = "1")
+use_survey    <- sample_name %in% c("respondents", "nonsharers")
+# Socio-demographic analyses (survey variables): out of the paper, not run since the December changes. Own switch.
+use_socdem    <- FALSE
+if(use_socdem && !use_survey) stop("the socio-demographic targets need a sample with the survey")
+sample_prefix <- sample_s3_prefixes[[sample_name]]
 
 tar_option_set(
   packages = c("paws", "tidyverse", "arrow", "DBI", "duckdb"),
@@ -18,22 +34,25 @@ tar_option_set(
     aws = tar_resources_aws(
       endpoint = Sys.getenv("S3_ENDPOINT"),
       bucket = "scoavoux",
-      # One targets store per analysis sample: the control-group run does not
-      # overwrite the respondents' targets (kept for the later respondent run).
-      # Local _targets/, data/temp/ and output/ are shared: rebuild them when
-      # switching sample.
-      prefix = if(sample_params$sample == "control") "attachments_playlists_control" else "attachments_playlists"
+      prefix = sample_prefix   # one targets store per analysis sample
     )
   )
 )
 # Large tables (folders of parquet files): written to and read from S3 by DuckDB, never on the local disk
 # (R/s3_tables.R). Rule: intermediate data (one row per play, user, playlist...) are on S3, the default repository
 # above. Results quoted in the paper (summaries, tables, figures, *_numbers) have repository = "local": they and the
-# files they write in output/ stay on the server, to be exported in one go; on a new server they are missing, so
+# files they write in output/<sample>/ stay on the server, to be exported in one go; on a new server they are missing, so
 # they run again and write their files (a target on S3 would be skipped, and its file in output/ missing).
-s3_tables_dir <- paste0("s3://scoavoux/", if(sample_params$sample == "control") "attachments_playlists_control" else "attachments_playlists", "/tables")
+s3_tables_dir <- paste0("s3://scoavoux/", sample_prefix, "/tables")
 
 tar_source("R")
+# Folders of this sample (the helpers out_path() and temp_path() of R/common_functions.R read them)
+output_dir <- file.path("output", sample_name)
+temp_dir   <- file.path("data/temp", sample_name)
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(temp_dir, recursive = TRUE, showWarnings = FALSE)
+message(sprintf("Sample: %s | S3 store: %s | output: %s | local store: %s", sample_name, sample_prefix, output_dir,
+                targets::tar_config_get("store")))
 clean_duckdb_tmp()   # spill folders of crashed runs, which would fill the disk
 
 
@@ -216,10 +235,9 @@ sorting_params <- list(
 # Hook: CSV (hashed_id, regime_qual) mapping interviewees to panel ids, if it
 # exists (unknown). Then uncomment the target regimes_interview_check.
 interviewee_map_file <- NULL
-dir.create("output", showWarnings = FALSE)
 
-# Socio-demographic targets: survey variables, so respondents sample only.
-socdem_targets <- if(use_survey) list(
+# Socio-demographic targets: survey variables (use_socdem, off).
+socdem_targets <- if(use_socdem) list(
   tar_target(gg_nopl_socdem_ridge,  plot_noplaylists_socdem(users_playlists),
                                     repository = "local", format = "file"),
   tar_target(gg_nopl_socdem_boxpl,  plot_noplaylists_socdem(users_playlists, .type = "boxplot"),
@@ -243,14 +261,14 @@ socdem_targets <- if(use_survey) list(
 
 # Every number quoted in the papers/slides (notes/numbers_provenance.md). Built
 # with bquote so that the socio-demographic inputs are dependencies only in the
-# respondents sample.
+# socio-demographic run (use_socdem).
 misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
   desc_stats = desc_stats,
   ltfs_summary_file = ltfs_summary,
   ltfs_censoring = ltfs_censoring,
   streams_overview = streams_overview,
   context_around_like = context_around_like,
-  poisson_negbin_files = .(if(use_survey) quote(tbl_poisson_negbin) else NULL),
+  poisson_negbin_files = .(if(use_socdem) quote(tbl_poisson_negbin) else NULL),
   annotation_strategy_scores = annotation_strategy_scores,
   annotation_validation_scores = annotation_validation_scores,
   annotation_intercoder = annotation_intercoder,
@@ -259,7 +277,7 @@ misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
   editorial_accounts = editorial_accounts,
   editorial_misc = editorial_misc,
   genre_div = genre_div,
-  playlists_socdem = .(if(use_survey) quote(playlists_socdem) else NULL),
+  playlists_socdem = .(if(use_socdem) quote(playlists_socdem) else NULL),
   like_dynamics_numbers = like_dynamics_numbers,
   liked_listening_numbers = liked_listening_numbers,
   regimes_numbers = regimes_numbers,
@@ -267,15 +285,17 @@ misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
   # sorting_numbers = sorting_numbers,   # mixture model removed (2026-12-17), see the targets below
   playlist_types_numbers = playlist_types_numbers,
   sample_numbers = sample_numbers)))
-dir.create("data/temp", recursive = TRUE, showWarnings = FALSE)
 
 list(
   # User data ------
   tar_target(survey,               make_survey_data()),
-  # Control group members, their share of plays from France (streams_short
-  # part- files, the same files as volume_play) and whether they are kept
-  tar_target(sample_candidates,    make_sample_candidates(volume_play_files$Key, sample_params)),
-  tar_target(users,                make_sample_users(survey, sample_candidates, sample_params)),
+  # Members of the sample's base (control group, or respondents), their share of plays from France (streams_short
+  # part- files, the same files as volume_play), their declared sharing (survey) and whether they are kept
+  tar_target(sample_candidates,    make_sample_candidates(volume_play_files$Key, sample_params,
+                                                          survey = if(use_survey) survey else NULL)),
+  # ids only: the stream extract and everything after it depend on `users`, not on the survey
+  tar_target(users,                make_sample_users(sample_candidates)),
+  tar_target(user_groups,          make_user_groups(sample_candidates)),
   tar_target(sample_numbers,       summarise_sample(sample_candidates, users, sample_params)),
   # ISEI: frozen snapshot (make_isei_data() needs an interactive Google login).
   # Re-read every run (cheap); downstream only reruns if the snapshot changed.
@@ -289,7 +309,7 @@ list(
   # ETags of the hand-made S3 inputs: the downloads below take it as an argument, so they rerun when S3 changes
   tar_target(s3_etags,             s3_etags_listing(), cue = tar_cue("always")),
   tar_target(automatic_favourites_file, { s3_etags; fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
-                                                      "data/temp/automatic_favourites_ids.csv") },
+                                                      temp_path("automatic_favourites_ids.csv")) },
                                     format = "file", repository = "local"),
   tar_target(playlists_raw,        make_playlist_data(users = users, automatic_favourites_file)),
   # GPT-5.1 labels (legacy): listing (with ETags) re-run every time; used by the classifier diagnostics only.
@@ -355,7 +375,8 @@ list(
   
   
   # Playlist use ------
-  tar_target(users_playlists,       make_users_playlists_data(users, playlists, isei, volume_play)),
+  tar_target(users_playlists,       make_users_playlists_data(users, playlists, isei, volume_play,
+                                                              survey = if(use_survey) survey else NULL)),
   tar_target(gg_noplaylists,        plot_noplaylists(users_playlists),
                                     repository = "local", format = "file"),
 
@@ -476,7 +497,7 @@ list(
                                     repository = "local", format = "file"),
   # Appendix: all labelled vs single-label playlists
   tar_target(gg_genre_div_subsets,  plot_genre_diversity_by_type(genre_div, by_subset = TRUE,
-                                      filename = "output/genre_diversity_by_type_subsets.png"),
+                                      filename = out_path("genre_diversity_by_type_subsets.png")),
                                     repository = "local", format = "file"),
 
   # Editorial playlists (scraped public Deezer playlists; kept on S3 in records_w3/playlists_editorial/, not in
@@ -553,7 +574,7 @@ list(
                                     repository = "local", format = "file"),
   # Commented out 2026-12-17: only the figure by context is kept
   # tar_target(gg_like_hazard_source, plot_like_hazard(like_hazard, censoring_main_variant, dim = "source",
-  #                                                    filename = "output/like_hazard_by_source.png"),
+  #                                                    filename = out_path("like_hazard_by_source.png")),
   #                                   repository = "local", format = "file"),
   tar_target(never_liked_survival,  summarise_never_liked_survival(like_dynamics, sample = like_main_sample), repository = "local"),
   tar_target(gg_lasting_love,       plot_lasting_love(never_liked_survival, censoring_main_variant),

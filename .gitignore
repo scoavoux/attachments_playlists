@@ -61,3 +61,4 @@ data/annotation/
 data/groundtruth_reconciliation.csv
 data/groundtruth_reconciliation_orig_with_disagreements.csv
 data/annotation_strategies/
+_targets_*/

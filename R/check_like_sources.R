@@ -76,7 +76,7 @@ like_sources_size_class <- function(x) sprintf(
 #  - sizes     : list sizes of 1,000 or more shared by 5 users or more (a mode shows a cap), by source; and the
 #                largest size of each source with the number of users at that size.
 check_fav_sources <- function(favorites, playlists_raw, playlists_file = s3_uri(playlists_key),
-                              filename = "output/check_fav_sources.csv"){
+                              filename = out_path("check_fav_sources.csv")){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   set_s3_options(con)
@@ -145,7 +145,7 @@ check_fav_sources <- function(favorites, playlists_raw, playlists_file = s3_uri(
 #             with the number of playlists and the match class. Titles only for these candidates, nothing else
 #             about the playlists leaves DuckDB.
 check_missing_fav_playlists <- function(favorites, playlists_raw, playlists_file = s3_uri(playlists_key),
-                                        min_jaccard = .5, filename = "output/check_missing_fav_playlists.csv"){
+                                        min_jaccard = .5, filename = out_path("check_missing_fav_playlists.csv")){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   set_s3_options(con)
@@ -206,7 +206,7 @@ check_missing_fav_playlists <- function(favorites, playlists_raw, playlists_file
 # whose list is at the cap with the others (or of the two sources, if only one is capped). Songs with one click
 # (n_clicks = 1) have an unambiguous date.
 check_click_sources <- function(streams_file, favorites, playlists_raw, playlists_file = s3_uri(playlists_key),
-                                user_subset = NULL, min_clicked = 30, filename = "output/check_click_sources.csv"){
+                                user_subset = NULL, min_clicked = 30, filename = out_path("check_click_sources.csv")){
   setup <- function(con){
     like_sources_load_playlists(con, playlists_raw, playlists_file)
     like_sources_load_table(con, favorites)
@@ -253,8 +253,8 @@ check_click_sources <- function(streams_file, favorites, playlists_raw, playlist
 #            counted; favourites with no play at all are added (all four flags FALSE). For the pairs that are not
 #            favourites only the plays with a click are read, so their two "has a play" flags are left empty.
 check_nonlistened_plays <- function(streaming_data_files, users, favorites, uri = s3_uri, max_attempts = 3,
-                                    scratch = file.path("data/temp", paste0("check_nonlistened_", Sys.getpid())),
-                                    filename = "output/check_nonlistened_plays.csv"){
+                                    scratch = file.path(temp_path(""), paste0("check_nonlistened_", Sys.getpid())),
+                                    filename = out_path("check_nonlistened_plays.csv")){
   keys <- unique(streaming_data_files$Key)
   u <- tibble::tibble(hashed_id = unique(users$hashed_id[!is.na(users$hashed_id)])) %>% mutate(uid = row_number())
   fav_u <- semi_join(favorites, u, by = "hashed_id")

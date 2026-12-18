@@ -84,7 +84,7 @@ read_model_annotations <- function(model_sources, s3_files = NULL){
 # Precision / recall / F1 for every (model, gold set) pair of the same domain,
 # by category, written to output/classifier_diagnostics.csv.
 compute_classifier_diagnostics <- function(model_annotations, gold_standards,
-                                           filename = "output/classifier_diagnostics.csv"){
+                                           filename = out_path("classifier_diagnostics.csv")){
   res <- inner_join(gold_standards, model_annotations, by = c("domain", "title", "category"),
                     relationship = "many-to-many") %>%
     group_by(model, gold_set, domain, category) %>%

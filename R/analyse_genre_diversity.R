@@ -78,7 +78,7 @@ style_tag_drop_regex <- "^[0-9]{2}s$|^[0-9]{4}s$|^[a-z]{2}$"
 # per-playlist counts (tracks, tracks found in the song tables, tracks with a
 # genre per definition and source, distinct artists); plus the genre
 # vocabularies with counts. Returns the directory.
-make_playlist_genre_counts <- function(playlists, path = "data/temp/playlist_genres",
+make_playlist_genre_counts <- function(playlists, path = temp_path("playlist_genres"),
                                        sources = genre_sources, drop_regex = style_tag_drop_regex,
                                        memory_limit = "1500MB", threads = 2L){
   unlink(path, recursive = TRUE)
@@ -302,7 +302,7 @@ summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlist
                                               min_tracks = 10L, max_tracks = 200L,
                                               min_coverage = 0.8,
                                               genre_counts_dir = NULL,
-                                              filename = "output/genre_diversity_by_type.csv"){
+                                              filename = out_path("genre_diversity_by_type.csv")){
   an_cols <- names(playlists)[str_detect(names(playlists), "^an_")]
   pl <- filter_personal_playlists(playlists) %>%
     filter(if_any(all_of(an_cols), ~!is.na(.x))) %>%
@@ -416,7 +416,7 @@ summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlist
 # figure caption of the paper/deck (playlists with genre_div_min_tracks to
 # genre_div_max_tracks tracks, >= genre_div_min_coverage of tracks with a
 # genre; song main genre, else album, else artist).
-plot_genre_diversity_by_type <- function(genre_div, filename = "output/genre_diversity_by_type.png",
+plot_genre_diversity_by_type <- function(genre_div, filename = out_path("genre_diversity_by_type.png"),
                                          genre_def = "main", by_subset = FALSE){
   set_ggplot_options()
   gd <- genre_def

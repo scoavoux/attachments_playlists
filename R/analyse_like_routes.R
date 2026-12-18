@@ -67,7 +67,7 @@ like_routes_code_sql <- function(x, none = "0"){
 
 make_like_routes_file <- function(streams_file, nonlistened_file, favourite_songs, context_family_map, playlists_raw,
                                   editorial_raw_file, window_end, playlists_file = s3_uri(playlists_key),
-                                  path = "data/temp/like_routes",
+                                  path = temp_path("like_routes"),
                                   min_songs = 20, min_anchors = 5, rho_ordered = 0.9, rho_loose = 0.5, placebo_days = 30,
                                   follow_days = 180, user_subset = NULL){
   unlink(path, recursive = TRUE)
@@ -378,7 +378,7 @@ like_routes_estimate <- function(cells, w, r, sample = "all", min_datable = 1){
 #  - by_year, by_run: pooled step 2 by year of the bracket and by length of the run of other likes;
 #  - location, plays_kind, benchmark_width, inverted, click_count, fav_before: description and checks of the dating.
 summarise_like_routes <- function(like_routes, user_class = "ordered", windows = c("1 day", "7 days"), around = "1 day",
-                                  min_datable = 1, filename = "output/like_routes.csv"){
+                                  min_datable = 1, filename = out_path("like_routes.csv")){
   cl <- user_class
   u <- like_routes$users; cells <- like_routes$cells; songs <- like_routes$songs
   stopifnot(cl %in% c("ordered", "loosely_ordered", "unordered"))
@@ -474,7 +474,7 @@ summarise_like_routes <- function(like_routes, user_class = "ordered", windows =
 # "never played" is not "played before 2018", and not in the last follow_days of the data) or "all".
 like_routes_bar_labels <- c(click = "Liked\nwhile playing", around = "Played around\nthe like", not_around = "Not played\naround the like")
 like_routes_segment_labels <- c(first_played_later = "First played later", played_earlier = "Played earlier", never_played = "Never played")
-plot_like_routes <- function(like_routes_summary, sample = "late", window = "1 day", filename = "output/like_routes.png"){
+plot_like_routes <- function(like_routes_summary, sample = "late", window = "1 day", filename = out_path("like_routes.png")){
   set_ggplot_options()
   s <- sample
   d <- like_routes_summary %>% filter(table == "routes", .data$sample == s, W %in% window) %>%

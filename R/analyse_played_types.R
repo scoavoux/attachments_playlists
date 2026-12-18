@@ -43,7 +43,7 @@ played_type_populations <- function(played_playlists, production_input_file, pro
 
 # DSL-corrected shares of plays by type, for each source and pooled (all played-from; all playlists).
 summarise_played_type_shares <- function(played_playlists, production_input_file, production_labels, dsl_gold,
-                                         filename = "output/played_types_shares.csv"){
+                                         filename = out_path("played_types_shares.csv")){
   pops <- played_type_populations(played_playlists, production_input_file, production_labels)
   sheets <- list(own = "personal_ctl", friends = "friends_ctl", editorial = c("editorial", "pilot"))
   strata <- purrr::imap(pops, function(p, s){
@@ -69,7 +69,7 @@ summarise_played_type_shares <- function(played_playlists, production_input_file
 # Share of plays by type (DSL estimate, 95% interval): one column per source, categories grouped by family. The
 # aggregate ("All playlists") is the first column, set apart, and is repeated as a vertical mark in the columns of
 # the three sources. Column headers give the share of the typed plays that each source holds (coverage).
-plot_played_type_shares <- function(played_type_shares, filename = "output/played_types_shares.png"){
+plot_played_type_shares <- function(played_type_shares, filename = out_path("played_types_shares.png")){
   set_ggplot_options()
   src <- c("own", "friends", "editorial")
   w <- attr(played_type_shares, "coverage") |> filter(source %in% src) |> mutate(p = plays_typed / sum(plays_typed))

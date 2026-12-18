@@ -66,7 +66,7 @@ plot_pl_annotations <- function(users_playlists){
      scale_fill_manual(values = family_colours) +
      theme(legend.position = "none")
   
-  filename <- str_glue("output/playlist_annotations_desc.png")
+  filename <- str_glue(out_path("playlist_annotations_desc.png"))
   ggsave(filename, gg, width = 9, height = 6)
   return(filename)
 }
@@ -97,7 +97,7 @@ plot_pl_annotations_bysocdem <- function(users_playlists){
       labs(x = "Average per-user share of labels", y = "", fill = "") +
       scale_fill_manual(values = category_colours)
 
-  filename <- str_glue("output/playlist_annotations_by_socdem.png")
+  filename <- str_glue(out_path("playlist_annotations_by_socdem.png"))
   ggsave(filename, gg)
   return(filename)
   
@@ -120,7 +120,7 @@ plot_typeplaylists_poisson <- function(users_playlists, family = c("poisson", "n
   gg <- modelplot(mod, coef_omit = "(Intercept)", coef_map = coef_labels, facet = TRUE) +
     theme(strip.text.y = element_text(angle = 0, hjust = 0))
   suffix <- c(poisson = "poisson", negbin = "negbin")[family]
-  filename <- str_glue("output/type_playlist_{suffix}_reg.png")
+  filename <- str_glue(out_path("type_playlist_{suffix}_reg.png"))
   ggsave(filename, gg, width = 8, height = 11)
   return(filename)
 }

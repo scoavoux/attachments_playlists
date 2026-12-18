@@ -1,4 +1,12 @@
 # Common functions ------
+# Folders of the files written by the targets. One set per analysis sample: _targets.R sets output_dir and temp_dir
+# to output/<sample> and data/temp/<sample> (two samples run on the same machine must not overwrite each other's
+# files). The defaults are for interactive use outside the pipeline.
+output_dir <- "output"
+temp_dir   <- "data/temp"
+out_path  <- function(f) file.path(output_dir, f)
+temp_path <- function(f) if(nzchar(f)) file.path(temp_dir, f) else temp_dir
+
 initialize_s3 <- function(){
   require("paws")
   s3 <- paws::s3(config = list(

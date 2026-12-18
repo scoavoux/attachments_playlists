@@ -250,7 +250,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
   res
 }
 
-write_misc_numbers <- function(misc_numbers, filename = "output/misc_numbers.csv"){
+write_misc_numbers <- function(misc_numbers, filename = out_path("misc_numbers.csv")){
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(misc_numbers, filename)
   filename

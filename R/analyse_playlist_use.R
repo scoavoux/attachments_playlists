@@ -1,6 +1,9 @@
-make_users_playlists_data <- function(users, playlists, isei, volume_play){
-  # Control-group sample (no survey variables): the socio-demographic columns
-  # exist but are all NA, so downstream summaries by group come out empty.
+make_users_playlists_data <- function(users, playlists, isei, volume_play, survey = NULL){
+  # `users` holds ids only (2026-12-18). Survey variables come from `survey` (NULL in the control group: the
+  # socio-demographic columns exist but are all NA, so downstream summaries by group come out empty).
+  if(!is.null(survey))
+    users <- users %>% select(hashed_id) %>%
+      left_join(survey %>% select(hashed_id, E_gender, E_birth_year, E_diploma), by = "hashed_id", relationship = "one-to-one")
   if(!"E_gender" %in% names(users)){
     d <- users %>%
       select(hashed_id) %>%
@@ -79,7 +82,7 @@ plot_noplaylists <- function(users_playlists){
     ggplot(aes(n_playlists)) +
       geom_density() +
       labs(x = "No. of playlists", y = "")
-  filename <- str_glue("output/noplaylists.png")
+  filename <- str_glue(out_path("noplaylists.png"))
   ggsave(filename, gg)
   return(filename)
   
@@ -109,7 +112,7 @@ plot_noplaylists_socdem <- function(users_playlists, .type = c("ridge", "boxplot
         facet_wrap(~name, scales = "free_y") +
         labs(x = "No. of playlists", y = "")
   }
-  filename <- str_glue("output/noplaylists_socdem_{.type}.png")
+  filename <- str_glue(out_path("noplaylists_socdem_{.type}.png"))
   ggsave(filename, gg)
   return(filename)
   
@@ -155,7 +158,7 @@ plot_noplaylists_poisson <- function(users_playlists, family = c("poisson", "neg
   mod_full <- fit_count_model("n_playlists", users_playlists, family)
   gg <- modelplot(mod_full, coef_omit = "(Intercept)", coef_map = rev(coef_labels))
   suffix <- c(poisson = "poisson", negbin = "negbin")[family]
-  filename <- str_glue("output/no_playlist_{suffix}_reg.png")
+  filename <- str_glue(out_path("no_playlist_{suffix}_reg.png"))
   ggsave(filename, gg)
   return(filename)
 }
@@ -165,7 +168,7 @@ plot_noplaylists_poisson <- function(users_playlists, family = c("poisson", "neg
 # LR test) and a coefficient-level table (estimates, SE, p, sign/significance
 # changes).
 compare_poisson_negbin <- function(users_playlists, 
-                                   filename = "output/poisson_vs_negbin_models.csv"){
+                                   filename = out_path("poisson_vs_negbin_models.csv")){
   outcomes <- c("n_playlists", sort(names(users_playlists)[str_detect(names(users_playlists), "^an_")]))
   models <- list(); coefs <- list()
   for(y in outcomes){
