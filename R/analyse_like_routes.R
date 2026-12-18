@@ -469,14 +469,15 @@ summarise_like_routes <- function(like_routes, user_class = "ordered", windows =
 }
 
 # Figure: three bars (liked while playing / played around the like / not played around the like), the third cut
-# in segments; one panel per W. sample: "late" (likes more than a year after the user's first play, so that
+# in segments. window: the W drawn (one panel each if several; the main figure has one, the other widths are a
+# sensitivity analysis for the appendix, table grid of the CSV). sample: "late" (likes more than a year after the user's first play, so that
 # "never played" is not "played before 2018", and not in the last follow_days of the data) or "all".
 like_routes_bar_labels <- c(click = "Liked\nwhile playing", around = "Played around\nthe like", not_around = "Not played\naround the like")
 like_routes_segment_labels <- c(first_played_later = "First played later", played_earlier = "Played earlier", never_played = "Never played")
-plot_like_routes <- function(like_routes_summary, sample = "late", filename = "output/like_routes.png"){
+plot_like_routes <- function(like_routes_summary, sample = "late", window = "1 day", filename = "output/like_routes.png"){
   set_ggplot_options()
   s <- sample
-  d <- like_routes_summary %>% filter(table == "routes", .data$sample == s) %>%
+  d <- like_routes_summary %>% filter(table == "routes", .data$sample == s, W %in% window) %>%
     mutate(bar = case_when(route == "click" ~ "click", str_detect(route, "^around") ~ "around", TRUE ~ "not_around"),
            detail = if_else(bar == "not_around", like_routes_segment_labels[route], "all")) %>%
     group_by(W, R, bar, detail) %>% summarize(p = sum(p), .groups = "drop")
@@ -494,17 +495,18 @@ plot_like_routes <- function(like_routes_summary, sample = "late", filename = "o
     geom_text(data = tot, aes(label = scales::percent(p, accuracy = 1)), vjust = -.5, size = 4.5) +
     geom_text(data = seg, aes(y = mid, label = str_glue("{detail} ({scales::percent(p, accuracy = 1)})"), colour = dark),
               size = 2.6, show.legend = FALSE) +
-    facet_wrap(~window, nrow = 1) +
+    (if(n_distinct(d$window) > 1) facet_wrap(~window, nrow = 1)) +
     scale_colour_manual(values = c(`TRUE` = "white", `FALSE` = "black")) +
     scale_x_discrete(drop = FALSE) +
     scale_fill_manual(values = setNames(c("grey15", "grey35", "grey65", "grey82"), details), guide = "none") +
     scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, .1))) +
     labs(x = NULL, y = "Share of likes", title = "How songs enter the Favourites",
-         caption = paste0("A like made outside a play is dated by the neighbouring songs in the Favourites list;\n",
+         caption = paste0("A like made outside a play is dated by the neighbouring songs in the Favourites list",
+                          if(n_distinct(d$window) == 1) paste0("\n(here those dated within ", unique(d$W), ")"), ";\n",
                           "\"around the like\" = ", around, ".")) +
     theme(panel.grid.major.x = element_blank(), panel.grid.minor = element_blank(), plot.caption = element_text(hjust = 0),
           panel.spacing.x = grid::unit(2, "lines"))
-  ggsave(filename, gg, width = max(8, 5.5 * n_distinct(d$window)), height = 5.5, bg = "white")
+  ggsave(filename, gg, width = if(n_distinct(d$window) > 1) 5.5 * n_distinct(d$window) else 7, height = 5.5, bg = "white")
   filename
 }
 

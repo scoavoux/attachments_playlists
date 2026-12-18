@@ -160,7 +160,8 @@ unlike_min_clicked          <- 30
 # list when they are at most this far apart (one panel each); a play counts as "around the like" within this
 # distance of the two dates; "late" = likes more than a year after the user's first play, "all" = every like
 like_main_sample            <- "dated_where_possible"   # or "all_removed", "all_kept" (the two bounds)
-like_routes_windows         <- c("1 day", "7 days")
+like_routes_windows         <- c("1 day", "7 days")   # widths in the tables (7 days: sensitivity, appendix)
+like_routes_figure_window   <- "1 day"                # width drawn in the figure
 like_routes_around          <- "1 day"
 like_routes_sample          <- "late"
 # Archiving regimes (R/analyse_regimes.R): EXPLORATORY, thresholds to discuss.
@@ -595,7 +596,8 @@ list(
   tar_target(like_routes,           make_like_routes(like_routes_file), format = "rds"),
   tar_target(like_routes_summary,   summarise_like_routes(like_routes, windows = like_routes_windows, around = like_routes_around),
                                     repository = "local"),
-  tar_target(gg_like_routes,        plot_like_routes(like_routes_summary, sample = like_routes_sample), repository = "local", format = "file"),
+  tar_target(gg_like_routes,        plot_like_routes(like_routes_summary, sample = like_routes_sample,
+                                                     window = like_routes_figure_window), repository = "local", format = "file"),
   tar_target(like_routes_numbers,   misc_like_routes(like_routes_summary), repository = "local"),
   # Checks before the like routes refactoring (stage 0 of notes/like_routes_plan.md; R/check_like_sources.R)
   tar_target(check_fav_sources_out,   check_fav_sources(favorites, playlists_raw), repository = "local"),
