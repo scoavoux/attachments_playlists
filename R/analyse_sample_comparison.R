@@ -186,14 +186,16 @@ misc_headline <- function(headline_by_group){
 
 # Upload this sample's numbers and a manifest to S3 (one object each per sample, replaced at each run).
 # analysis_params: the parameters that must be the same in every sample (everything but the sample's name).
-publish_misc_numbers <- function(misc_numbers, sample, analysis_params, n_users, dest_dir = out_path("published")){
+# inputs: state of the inputs shared by the samples (ETags of the production labels, checksums of the finalized codes)
+publish_misc_numbers <- function(misc_numbers, sample, analysis_params, n_users, inputs = NULL, dest_dir = out_path("published")){
+  if(anyDuplicated(misc_numbers$name)) stop("duplicated names in misc_numbers: ", paste(head(unique(misc_numbers$name[duplicated(misc_numbers$name)]), 5), collapse = ", "))
   dir.create(dest_dir, recursive = TRUE, showWarnings = FALSE)
   git <- function(args) tryCatch(suppressWarnings(system2("git", args, stdout = TRUE, stderr = FALSE)), error = function(e) character())
   manifest <- list(sample = sample, built_at_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
                    git_sha = paste(git(c("rev-parse", "HEAD")), collapse = ""),
                    git_dirty = length(git(c("status", "--porcelain", "--untracked-files=no"))) > 0,
                    n_users = n_users, n_numbers = nrow(misc_numbers),
-                   params_hash = rlang::hash(analysis_params))
+                   params_hash = rlang::hash(analysis_params), inputs_hash = rlang::hash(inputs))
   f <- file.path(dest_dir, paste0("misc_numbers_", sample, ".csv")); m <- file.path(dest_dir, paste0("manifest_", sample, ".json"))
   write_csv(misc_numbers, f)
   jsonlite::write_json(manifest, m, auto_unbox = TRUE, pretty = TRUE)
@@ -221,11 +223,15 @@ compare_samples <- function(published_files, this_sample, samples = sample_names
   got <- purrr::compact(got)
   man <- purrr::imap(got, ~ tibble(sample = .y, built_at_utc = .x$manifest$built_at_utc, git_sha = .x$manifest$git_sha,
                                    git_dirty = isTRUE(.x$manifest$git_dirty), n_users = .x$manifest$n_users,
-                                   n_numbers = .x$manifest$n_numbers, params_hash = .x$manifest$params_hash)) %>% bind_rows()
+                                   n_numbers = .x$manifest$n_numbers, params_hash = .x$manifest$params_hash,
+                                   inputs_hash = .x$manifest$inputs_hash %||% NA_character_)) %>% bind_rows()
   if(!this_sample %in% man$sample) stop("this sample's numbers are not on S3: publish_misc_numbers() must run first")
   ref <- man[man$sample == this_sample, ]
   man$same_commit <- nzchar(man$git_sha) & man$git_sha == ref$git_sha & !man$git_dirty & !ref$git_dirty
   man$same_analysis_params <- man$params_hash == ref$params_hash
+  man$same_inputs <- man$inputs_hash %in% ref$inputs_hash
+  if(any(!man$same_inputs)) warning("sample comparison: built with other production labels or hand codes: ",
+                                    paste(man$sample[!man$same_inputs], collapse = ", "))
   if(length(missing)) warning("sample comparison: no published numbers for ", paste(missing, collapse = ", "))
   if(any(!man$same_commit)) warning("sample comparison: built by another commit (or uncommitted code): ",
                                     paste(man$sample[!man$same_commit], collapse = ", "))

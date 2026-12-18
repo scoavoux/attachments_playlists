@@ -94,7 +94,8 @@ compute_double_coding_agreement <- function(key_file, final_files, coder = "code
   if(anyNA(d$c1_genre)) stop("double coding: drawn titles are missing from coder 1's finalized codes")
   message(sprintf("double coding: %d of the %d drawn titles coded by %s", nrow(d), nrow(key), coder))
   if(!nrow(d)) return(NULL)
-  d$w <- 1 / d$pi
+  # weight: titles of the cell in the validation set / titles of the cell coded so far (= 1 / pi once all are coded)
+  d <- d |> group_by(sheet, group) |> mutate(w = as.numeric(N_cell) / n()) |> ungroup()
   one <- function(x, k){
     a <- x[[paste0("c1_", k)]]; b <- x[[paste0("c2_", k)]]; w <- x$w / sum(x$w)
     pa <- sum(w * a); pb <- sum(w * b); po <- sum(w * (a == b)); pe <- pa * pb + (1 - pa) * (1 - pb)
@@ -111,7 +112,7 @@ compute_double_coding_agreement <- function(key_file, final_files, coder = "code
   npos <- c(sapply(annotation_categories, function(k) sum(d[[paste0("c1_", k)]] | d[[paste0("c2_", k)]])), Mean = NA)
   purrr::map_dfr(colnames(est), function(k)
     tibble(category = k, measure = rownames(est), value = est[, k], lo = lo[, k], hi = hi[, k],
-           n_titles = nrow(d), n_coded_by_either = npos[[k]])) |>
+           n_titles = n_distinct(d$sheet_row_ids), n_coded_by_either = npos[[k]])) |>
     group_by(category) |> mutate(low = value[measure == "kappa"] < kappa_min, coder = coder) |> ungroup()
 }
 

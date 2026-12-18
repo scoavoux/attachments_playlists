@@ -140,7 +140,7 @@ annotation_strategies <- tibble::tribble(
 annotation_prediction_mapped <- tar_map(
   values = dplyr::select(annotation_strategies, id, kind, args, compute, deps, target),
   names = target, unlist = FALSE,
-  tar_target(annotation_pred, annotation_prediction(id, kind, args, "search", compute, annotation_eval_files, deps, s3_etags),
+  tar_target(annotation_pred, annotation_prediction(id, kind, args, "search", compute, annotation_eval_files, deps, etags_predictions),
              format = "file", repository = "local")
 )
 annotation_prediction_targets <- list(
@@ -347,6 +347,7 @@ list(
                                                         unlist(purrr::map(gold_sets, "s3_key")))),
                                    format = "rds", repository = "local"),
   tar_target(etags_annotation_inputs, etags_of(s3_etags, annotation_input_keys), format = "rds", repository = "local"),
+  tar_target(etags_predictions,    etags_of(s3_etags, pattern = paste0("^", annotation_s3_folder, "/predictions/")), format = "rds", repository = "local"),
   tar_target(etags_production,     etags_of(s3_etags, pattern = annotation_production_pattern), format = "rds", repository = "local"),
   tar_target(automatic_favourites_file, { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
                                                       temp_path("automatic_favourites_ids.csv")) },
@@ -774,7 +775,8 @@ list(
   tar_target(sharing_types,         if(use_survey) analyse_sharing_types(playlists, users, user_groups, survey) else NULL,
                                     format = "rds", repository = "local"),
   # this sample's numbers and manifest on S3, then the samples side by side (reads S3 at every run)
-  tar_target(misc_numbers_published, publish_misc_numbers(misc_numbers, sample_name, analysis_params, nrow(users)),
+  tar_target(misc_numbers_published, publish_misc_numbers(misc_numbers, sample_name, analysis_params, nrow(users),
+                                                         inputs = list(etags_production$ETag, unname(tools::md5sum(annotation_validation_final)))),
                                     format = "file", repository = "local"),
   tar_target(sample_comparison,     compare_samples(misc_numbers_published, sample_name),
                                     repository = "local", cue = tar_cue("always")),

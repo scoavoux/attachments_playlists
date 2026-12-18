@@ -10,7 +10,7 @@ annotation_production_pattern <- "^records_w3/playlists_annotations_gold/product
 
 fetch_production_pred_files <- function(etags, dest = "data/annotation/production"){
   if(!nrow(etags)) stop("no production labels on S3 (", annotation_production_pattern, ")")
-  purrr::map_chr(sort(etags$Key), function(k) fetch_s3_file(k, file.path(dest, paste0("pred_", basename(dirname(k)), ".json"))))
+  purrr::map_chr(etags$Key[order(basename(dirname(etags$Key)), etags$Key, method = "radix")], function(k) fetch_s3_file(k, file.path(dest, paste0("pred_", basename(dirname(k)), ".json"))))
 }
 
 # {"pl<playlist id>": [categories] or null} -> one row per playlist: playlist_id, an_<category> (0/1; NA for a title

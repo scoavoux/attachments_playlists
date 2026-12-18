@@ -179,6 +179,8 @@ dsl_shares <- function(strata, cats = type_order, level = 0.95){
 dsl_gold_in_pop <- function(dsl_gold, pop, sheets, pi = NULL){
   g <- filter(dsl_gold, sheet %in% sheets)
   if(!"pi" %in% names(g)) g$pi <- NA_real_
+  # sheets whose inclusion probabilities were stored at the draw need no file of the frame
+  if(!is.null(pi) && nrow(g) && !anyNA(g$pi)) pi <- NULL
   if(!is.null(pi)){
     # drawn playlists that are not in the frame's file were outside the frame's population (no usable title or
     # label there): they are outside this subpopulation too, and are dropped as in the frame's own estimate
@@ -244,7 +246,7 @@ write_dsl_frame_pi <- function(played_playlists, production_input_file, producti
     if(identical(attr(g, "pi_source"), "population")){
       pi <- dsl_inclusion(pops[[src]]$d, nrow(g))
       g$pi <- pi[match(g$playlist_id, pops[[src]]$playlist_id)]
-    } else g <- filter(g, w > 0)
+    }
     # n_gold_sheet: coded playlists of the sheet in the hand codes when this was written (checked by the reader)
     ng <- dsl_gold |> filter(sheet %in% sheets[[src]]) |> group_by(sheet) |> summarise(n_gold_sheet = n_distinct(playlist_id))
     g |> transmute(sheet, playlist_id, pi, frame = sample, pi_source = attr(g, "pi_source")) |> left_join(ng, by = "sheet")

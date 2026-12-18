@@ -88,7 +88,7 @@ compute_descriptive_stats <- function(playlists, users, users_playlists){
 # Writes the tables of compute_descriptive_stats() (target desc_stats).
 write_descriptive_stats <- function(desc_stats){
   res <- desc_stats$res; cats <- desc_stats$cats
-  dir.create("output", showWarnings = FALSE)
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   filename <- out_path("supplementary_stats.md")
   knitr::kable(res, digits = 3, format = "pipe") %>% writeLines(filename)
   write_csv(res, out_path("supplementary_stats.csv"))

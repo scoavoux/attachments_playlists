@@ -300,7 +300,7 @@ sorting_profile_vars <- c("n_liked_songs", "n_saved_albums", "n_saved_artists", 
                           "n_plays", "share_months_with_like", "likes_per_active_month", "new_pl_per_year",
                           "share_own_pl_played_recent", "median_pl_lifespan_years")
 
-summarise_sorting <- function(user_sorting, sorting_mixture, users_playlists, params, dir = "output"){
+summarise_sorting <- function(user_sorting, sorting_mixture, users_playlists, params, dir = output_dir){
   out <- function(x) file.path(dir, paste0("sorting_", x, ".csv"))
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   a <- sorting_mixture$assign
