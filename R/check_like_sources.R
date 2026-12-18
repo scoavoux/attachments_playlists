@@ -136,6 +136,66 @@ check_fav_sources <- function(favorites, playlists_raw, playlists_file = s3_uri(
   res
 }
 
+# 1b. Users with a favourites table and no playlist with a Favourites title (51 users on 2026-12-18): is one of
+# their other playlists the Favourites list under a title we do not know? Each of their playlists is compared
+# with their table. output/check_missing_fav_playlists.csv, column `table`:
+#  - users  : these users by number of playlists in the file, size of the table and best match (Jaccard between
+#             the table and the closest playlist);
+#  - titles : titles of the playlists that share half of their songs or more with the table (Jaccard >= min_jaccard),
+#             with the number of playlists and the match class. Titles only for these candidates, nothing else
+#             about the playlists leaves DuckDB.
+check_missing_fav_playlists <- function(favorites, playlists_raw, playlists_file = s3_uri(playlists_key),
+                                        min_jaccard = .5, filename = "output/check_missing_fav_playlists.csv"){
+  con <- duck_connect(memory_limit = "1500MB", threads = 2)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  set_s3_options(con)
+  ids <- user_playlist_ids(playlists_raw)
+  no_fav <- favorites %>% filter(item_type == "song") %>% distinct(hashed_id) %>%
+    anti_join(filter(ids, is_fav), by = "hashed_id")
+  titles <- playlists_raw %>% transmute(hashed_id, pid = normid_r(playlist_id), title) %>%
+    filter(!is.na(pid)) %>% semi_join(no_fav, by = "hashed_id") %>% distinct(hashed_id, pid, .keep_all = TRUE)
+  duckdb::duckdb_register(con, "nofav_r", no_fav)
+  duckdb::duckdb_register(con, "cand_r", titles)
+  like_sources_load_table(con, semi_join(favorites, no_fav, by = "hashed_id"))
+  DBI::dbExecute(con, "CREATE OR REPLACE TEMP MACRO normid(x) AS
+    coalesce(CAST(TRY_CAST(x AS BIGINT) AS VARCHAR), CAST(x AS VARCHAR))")
+  # one copy per playlist (as in like_sources_load_playlists), then distinct songs
+  DBI::dbExecute(con, sprintf("
+    CREATE TEMP TABLE cpl AS
+    WITH one AS (
+      SELECT c.hashed_id, c.pid, p.tracks.list AS l
+      FROM read_parquet('%s') p JOIN cand_r c ON normid(p.playlist_id) = c.pid AND p.hashed_id = c.hashed_id
+      QUALIFY row_number() OVER (PARTITION BY c.hashed_id, c.pid ORDER BY len(p.tracks.list) DESC NULLS LAST, p.tracks.list) = 1)
+    SELECT DISTINCT o.hashed_id, o.pid, intid(u.song_id) AS song_id
+    FROM one o, LATERAL (SELECT unnest(o.l).element AS song_id) u WHERE intid(u.song_id) IS NOT NULL", playlists_file))
+  DBI::dbExecute(con, "
+    CREATE TEMP TABLE m AS
+    WITH nt AS (SELECT hashed_id, count(*) AS n_tab FROM favtab GROUP BY ALL),
+    np AS (SELECT hashed_id, pid, count(*) AS n_pl FROM cpl GROUP BY ALL),
+    nb AS (SELECT c.hashed_id, c.pid, count(*) AS n_both FROM cpl c JOIN favtab t USING (hashed_id, song_id) GROUP BY ALL)
+    SELECT c.hashed_id, c.pid, c.title, nt.n_tab, coalesce(np.n_pl, 0) AS n_pl, coalesce(nb.n_both, 0) AS n_both,
+      coalesce(nb.n_both, 0) / (nt.n_tab + coalesce(np.n_pl, 0) - coalesce(nb.n_both, 0)) AS jaccard
+    FROM cand_r c JOIN nt USING (hashed_id) LEFT JOIN np USING (hashed_id, pid) LEFT JOIN nb USING (hashed_id, pid)")
+  jc <- function(x) paste0("CASE WHEN ", x, " IS NULL THEN '0: no playlist in the file' WHEN ", x, " >= .9 THEN '4: 90% or more' WHEN ",
+    x, " >= ", min_jaccard, " THEN '3: ", 100 * min_jaccard, "-90%' WHEN ", x, " > 0 THEN '2: under ", 100 * min_jaccard,
+    "%' ELSE '1: no common song' END")
+  q0 <- function(sql) tibble::as_tibble(DBI::dbGetQuery(con, sql)) %>% mutate(across(where(bit64::is.integer64), as.numeric))
+  users <- q0(paste0("
+    WITH u AS (SELECT t.hashed_id, count(*) AS n_tab FROM favtab t GROUP BY ALL),
+    b AS (SELECT hashed_id, count(*) AS n_playlists, max(jaccard) AS best FROM m GROUP BY ALL)
+    SELECT least(coalesce(b.n_playlists, 0), 3) AS n_playlists_in_file,
+      CASE WHEN u.n_tab < 5 THEN '1: 1-4 songs' WHEN u.n_tab < 20 THEN '2: 5-19 songs' ELSE '3: 20 songs or more' END AS table_size,
+      ", jc("b.best"), " AS best_match, count(*) AS n_users, sum(u.n_tab) AS n_songs_table
+    FROM u LEFT JOIN b USING (hashed_id) GROUP BY ALL ORDER BY ALL")) %>% mutate(table = "users")
+  cand <- q0(paste0("SELECT title, ", jc("jaccard"), " AS best_match, count(*) AS n_playlists, sum(n_pl) AS n_songs_playlist,
+                       sum(n_tab) AS n_songs_table FROM m WHERE jaccard >= ", min_jaccard, " GROUP BY ALL ORDER BY n_playlists DESC, title")) %>%
+    mutate(table = "titles")
+  res <- bind_rows(users, cand) %>% relocate(table)
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  write_csv(res, filename)
+  res
+}
+
 # 2. Songs with a like click (any time; the date is the last click) against both sources.
 # output/check_click_sources.csv, one row per cell:
 #  click_year (UTC) x click_period (fifth of the user's clicked songs, by date: 1 = oldest; empty for users with
