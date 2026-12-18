@@ -154,6 +154,15 @@ hazard_max_rank             <- 20L   # like hazard by play rank 1..20, then 21+
 # Share of plays going to liked songs (make_liked_listening()). Per-user
 # shares: users with at least liked_listening_min_plays plays in the cell.
 liked_listening_min_plays   <- 100
+# Unlike ratio per user (R/analyse_unlikes.R): users with at least this number of songs liked while playing
+unlike_min_clicked          <- 30
+# Like routes (R/analyse_like_routes.R): a like made outside a play is dated by its neighbours in the Favourites
+# list when they are at most this far apart (one panel each); a play counts as "around the like" within this
+# distance of the two dates; "late" = likes more than a year after the user's first play, "all" = every like
+like_main_sample            <- "dated_where_possible"   # or "all_removed", "all_kept" (the two bounds)
+like_routes_windows         <- c("1 day", "7 days")
+like_routes_around          <- "1 day"
+like_routes_sample          <- "late"
 # Archiving regimes (R/analyse_regimes.R): EXPLORATORY, thresholds to discuss.
 # Three-way typology (2026-11-19, agreed with the PI): shares of plays from the
 # ARCHIVE (favourites + own playlists), the CATALOGUE (self-directed: album /
@@ -253,6 +262,7 @@ misc_numbers_target <- tar_target_raw("misc_numbers", bquote(make_misc_numbers(
   like_dynamics_numbers = like_dynamics_numbers,
   liked_listening_numbers = liked_listening_numbers,
   regimes_numbers = regimes_numbers,
+  like_routes_numbers = like_routes_numbers,
   # sorting_numbers = sorting_numbers,   # mixture model removed (2026-12-17), see the targets below
   playlist_types_numbers = playlist_types_numbers,
   sample_numbers = sample_numbers)))
@@ -494,7 +504,8 @@ list(
   tar_target(type_prevalence,       summarise_type_prevalence(playlists), format = "rds", repository = "local"),
   tar_target(type_prevalence_sim,   simulate_type_prevalence(playlists, dsl_gold, type_prevalence), format = "rds", repository = "local"),
   tar_target(gg_type_prevalence,    plot_type_prevalence(type_prevalence_sim), repository = "local", format = "file"),
-  tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites), repository = "local"),
+  tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites, like_clicks_file),
+                                    repository = "local"),
   tar_target(gg_liked_share,        plot_liked_share_by_type(liked_share), repository = "local", format = "file"),
   # Plays from playlists (own and others): scope of the title fetch + annotation
   tar_target(played_playlists,      make_played_playlists(streams_file, context_family_map, playlists_raw,
@@ -530,30 +541,37 @@ list(
                                                        horizons_months = censoring_horizons,
                                                        max_rank = hazard_max_rank,
                                                        nonlistened_file = nonlistened_file,
-                                                       favourite_songs = favourite_songs),
+                                                       favourite_songs = favourite_songs,
+                                                       like_routes_file = like_routes_file),
                                     format = "rds"),
-  tar_target(like_hazard,           summarise_like_hazard(like_dynamics), repository = "local"),
+  # Likes made outside a play have no date: like_main_sample says how the figures and numbers treat them; the
+  # three treatments are compared in like_samples_comparison (R/analyse_like_dynamics.R, like_dynamics_sample())
+  tar_target(like_samples_comparison, summarise_like_samples(like_dynamics), repository = "local"),
+  tar_target(like_hazard,           summarise_like_hazard(like_dynamics, sample = like_main_sample), repository = "local"),
   tar_target(gg_like_hazard,        plot_like_hazard(like_hazard, censoring_main_variant),
                                     repository = "local", format = "file"),
   # Commented out 2026-12-17: only the figure by context is kept
   # tar_target(gg_like_hazard_source, plot_like_hazard(like_hazard, censoring_main_variant, dim = "source",
   #                                                    filename = "output/like_hazard_by_source.png"),
   #                                   repository = "local", format = "file"),
-  tar_target(never_liked_survival,  summarise_never_liked_survival(like_dynamics), repository = "local"),
+  tar_target(never_liked_survival,  summarise_never_liked_survival(like_dynamics, sample = like_main_sample), repository = "local"),
   tar_target(gg_lasting_love,       plot_lasting_love(never_liked_survival, censoring_main_variant),
                                     repository = "local", format = "file"),
   tar_target(first_play_like_rates, summarise_first_play_like_rates(like_dynamics), repository = "local"),
-  tar_target(replays_by_source,     summarise_replays_by_source(like_dynamics), repository = "local"),
-  tar_target(like_dynamics_numbers, misc_like_dynamics(like_hazard, never_liked_survival, first_play_like_rates,
-                                                       replays_by_source, context_mapping,
-                                                       main_variant = censoring_main_variant), repository = "local"),
+  tar_target(replays_by_source,     summarise_replays_by_source(like_dynamics, sample = like_main_sample), repository = "local"),
+  tar_target(like_dynamics_numbers, bind_rows(misc_like_dynamics(like_hazard, never_liked_survival, first_play_like_rates,
+                                                                 replays_by_source, context_mapping,
+                                                                 main_variant = censoring_main_variant),
+                                              misc_like_samples(like_samples_comparison, censoring_main_variant)),
+                                    repository = "local"),
 
   # Share of listening going to liked songs (D, R/analyse_like_dynamics.R):
   # per user, plays and distinct songs of liked songs, then medians, quartiles
   # and pooled shares (output/liked_listening_share.csv). Reuses streams_file.
   tar_target(liked_listening,       make_liked_listening(streams_file, context_family_map, playlists_raw, editorial_raw_file, favorites,
                                                          get_window_end(streams_overview),
-                                                         horizons_months = censoring_horizons),
+                                                         horizons_months = censoring_horizons,
+                                                         nonlistened_file = nonlistened_file),
                                     format = "rds"),
   tar_target(liked_listening_share, summarise_liked_listening(liked_listening, min_plays = liked_listening_min_plays), repository = "local"),
   # Check (2026-12-18): songs in the favourites with no like click seen (output/like_click_coverage.csv)
@@ -564,17 +582,28 @@ list(
 
   # Check (2026-12-18, R/analyse_fav_order.R): where do the favourites without a like click sit in the favourites
   # list (ordered by date of the like), and were they played around the date of their like?
-  tar_target(fav_order_check,       make_fav_order_check(streams_file, playlists_raw), format = "rds"),
-  tar_target(fav_order,             summarise_fav_order(fav_order_check), repository = "local"),
-  tar_target(gg_fav_order_rank,     plot_fav_order_rank(fav_order), repository = "local", format = "file"),
-  tar_target(gg_fav_order_bracket,  plot_fav_order_bracket(fav_order), repository = "local", format = "file"),
+  # Replaced on 2026-12-18 by the like routes analysis below (their outputs of the 18 December run stay in output/)
+  # tar_target(fav_order_check,       make_fav_order_check(streams_file, playlists_raw), format = "rds"),
+  # tar_target(fav_order,             summarise_fav_order(fav_order_check), repository = "local"),
+  # tar_target(gg_fav_order_rank,     plot_fav_order_rank(fav_order), repository = "local", format = "file"),
+  # tar_target(gg_fav_order_bracket,  plot_fav_order_bracket(fav_order), repository = "local", format = "file"),
+  # Like routes (R/analyse_like_routes.R; stage 3 of notes/like_routes_plan.md): how songs enter the favourites.
+  # The width of the dating (windows) and the distance of the plays (around) are arguments of the summary only.
+  tar_target(like_routes_file,      make_like_routes_file(streams_file, nonlistened_file, favourite_songs, context_family_map,
+                                                          playlists_raw, editorial_raw_file, get_window_end(streams_overview)),
+                                    format = "file", repository = "local"),
+  tar_target(like_routes,           make_like_routes(like_routes_file), format = "rds"),
+  tar_target(like_routes_summary,   summarise_like_routes(like_routes, windows = like_routes_windows, around = like_routes_around),
+                                    repository = "local"),
+  tar_target(gg_like_routes,        plot_like_routes(like_routes_summary, sample = like_routes_sample), repository = "local", format = "file"),
+  tar_target(like_routes_numbers,   misc_like_routes(like_routes_summary), repository = "local"),
   # Checks before the like routes refactoring (stage 0 of notes/like_routes_plan.md; R/check_like_sources.R)
   tar_target(check_fav_sources_out,   check_fav_sources(favorites, playlists_raw), repository = "local"),
   tar_target(check_missing_fav_out,   check_missing_fav_playlists(favorites, playlists_raw), repository = "local"),
   tar_target(check_click_sources_out, check_click_sources(streams_file, favorites, playlists_raw), repository = "local"),
   tar_target(check_nonlistened_out,   check_nonlistened_plays(streaming_data_files, users, favorites), repository = "local"),
   # Provisional like routes figure (will change with notes/like_routes_plan.md)
-  tar_target(gg_like_routes_prototype, plot_like_routes_prototype(fav_order), repository = "local", format = "file"),
+  # tar_target(gg_like_routes_prototype, plot_like_routes_prototype(fav_order), repository = "local", format = "file"),
 
   # Archiving regimes, EXPLORATORY (R/analyse_regimes.R) (C) ------
   tar_target(playlist_membership_file, make_playlist_membership_file(playlists_raw),
@@ -592,7 +621,14 @@ list(
   # shares (main t + grid), qualification, medians, transitions, distributions
   tar_target(regimes_summary,       summarise_regimes(user_regimes, regimes_clusters, users_playlists, regime_params),
                                     format = "rds", repository = "local"),
-  tar_target(gg_regimes_features,   plot_regimes_features(user_regimes, regime_params),
+  # Unlikes (R/analyse_unlikes.R): songs with a like click that are no longer in the favourites table
+  tar_target(like_clicks_file,      make_like_clicks_file(streams_file, nonlistened_file, favourite_songs, playlist_membership_file),
+                                    format = "file", repository = "local"),
+  tar_target(unlikes,               summarise_unlikes(like_clicks_file, favourite_songs, playlist_membership_file,
+                                                      get_window_end(streams_overview), min_clicked = unlike_min_clicked),
+                                    format = "rds", repository = "local"),
+  tar_target(unlikes_by_regime,     summarise_unlikes_by_regime(unlikes, user_regimes), repository = "local"),
+  tar_target(gg_regimes_features,   plot_regimes_features(user_regimes, regime_params, unlikes),
                                     repository = "local", format = "file"),
   tar_target(gg_regimes_shares,     plot_regimes_shares(user_regimes, regime_params),
                                     repository = "local", format = "file"),
@@ -603,7 +639,8 @@ list(
   # Not used in the paper (2026-12-17):
   # tar_target(gg_regimes_shares_pairs, plot_regimes_shares_pairs(user_regimes, regime_params),
   #                                   repository = "local", format = "file"),
-  tar_target(regimes_numbers,       misc_regimes(regimes_summary, user_regimes, regime_params), repository = "local"),
+  tar_target(regimes_numbers,       bind_rows(misc_regimes(regimes_summary, user_regimes, regime_params),
+                                              misc_unlikes(unlikes, unlikes_by_regime)), repository = "local"),
   # Validation hook (needs interviewee_map_file, see above):
   # tar_target(interviewee_map,       interviewee_map_file, format = "file", repository = "local"),
   # tar_target(regimes_interview_check, validate_regimes_interviews(user_regimes, interviewee_map),

@@ -188,20 +188,44 @@ assign_context_sources <- function(d, rules, own_playlist_detail_pattern = NULL,
 #    level other_like: no click at any time and in the favourites (liked outside a play); its plays have the
 #    phase other_like. A song clicked after the horizon stays "never" (liked late), as before. A song with a click
 #    and in_fav = FALSE was unliked since. Without favourite_songs in_fav is NA and other_like does not exist.
+#  - with like_routes_file (make_like_routes_file(), R/analyse_like_routes.R), the other likes are dated where
+#    possible: for a user whose Favourites list is ordered, an other like placed after a dated like of the list
+#    (and whose neighbours are not in the wrong order) was made at or after the date `lo` of that dated like.
+#    other_place: "placed" (lo known; its plays have the phase other_before if before lo, other_after if not),
+#    "after_horizon" (fixed-horizon variants: lo is after the horizon, so the song was not liked within it),
+#    "before_first_play" (lo is at or before the first listened play: no play is known to come before the like),
+#    "unplaced" (no lo). Without the file every other like is "unplaced".
 # The summaries below read these tables through like_dynamics_sample().
 make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file, window_end,
                                horizons_months = c(6, 12), max_rank = 20L,
-                               user_subset = NULL, nonlistened_file = NULL, favourite_songs = NULL){
+                               user_subset = NULL, nonlistened_file = NULL, favourite_songs = NULL,
+                               like_routes_file = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   variants <- c(list(none = NULL), as.list(setNames(hz, paste0("fixed_horizon_", names(hz), "m"))))
   has_fav <- !is.null(favourite_songs)
   fav_join <- if(has_fav) "LEFT JOIN fav f ON f.uid = g.uid AND f.song_id = TRY_CAST(g.song_id AS BIGINT)" else ""
   in_fav <- if(has_fav) "f.uid IS NOT NULL" else "CAST(NULL AS BOOLEAN)"
+  if(!is.null(like_routes_file) && !has_fav) stop("like_routes_file needs favourite_songs")
+  setup_ctx <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
+  setup <- function(con){
+    setup_ctx(con)
+    # lb: start of the bracket of the other likes that have one
+    if(is.null(like_routes_file)){
+      DBI::dbExecute(con, "CREATE TEMP TABLE lb (uid INTEGER, song_id BIGINT, lo DOUBLE)")
+    } else {
+      DBI::dbExecute(con, sprintf("
+        CREATE TEMP TABLE lb AS
+        SELECT uid.uid, r.song_id, min(r.lo) AS lo
+        FROM read_parquet('%s/songs/*.parquet', union_by_name = true) r JOIN uid USING (hashed_id)
+        WHERE r.status = 'other' AND r.user_class = 'ordered' AND r.location IN ('between', 'new_edge')
+          AND r.inverted IS DISTINCT FROM TRUE AND r.lo IS NOT NULL
+        GROUP BY uid.uid, r.song_id", like_routes_file))
+    }
+  }
   res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
-                        setup = ctx_family_setup(context_family_map, playlists_raw,
-                                                 read_editorial_playlist_ids(editorial_raw_file)),
+                        setup = setup,
                         annotate_sql = ctx_family_annotate_sql,
                         nonlistened_file = nonlistened_file, favourite_songs = favourite_songs,
                         fun = function(con, kept, b){
@@ -223,46 +247,54 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
     # ts_first: first listened play; Ln: row of the first click; L: its rank; Lnl: that click is on a nl row
     DBI::dbExecute(con, sprintf("
       CREATE TEMP TABLE pl AS
-      SELECT g.*, %s AS in_fav
+      SELECT g.*, %s AS in_fav, lb.lo
       FROM (SELECT uid, song_id, min(ts_listen) FILTER (WHERE NOT nl) AS ts_first,
               min(n) FILTER (WHERE click_loved = 1) AS Ln,
               arg_min(r, n) FILTER (WHERE click_loved = 1) AS L,
               arg_min(nl, n) FILTER (WHERE click_loved = 1) AS Lnl,
               min(ts_listen) FILTER (WHERE click_loved = 1) AS ts_like
             FROM p GROUP BY uid, song_id) g
-      %s", in_fav, fav_join))
+      %s
+      LEFT JOIN lb ON lb.uid = g.uid AND lb.song_id = TRY_CAST(g.song_id AS BIGINT)", in_fav, fav_join))
     grp <- "CASE WHEN LH = 1 AND Lnl THEN 'pre_play' WHEN LH = 1 THEN 'first_sight'
                  WHEN LH IS NOT NULL AND Lnl THEN 'later_nl' WHEN LH IS NOT NULL THEN 'later'
                  WHEN L IS NULL AND in_fav THEN 'other_like' ELSE 'never' END"
     out <- purrr::imap(variants, function(H, v){
       if(is.null(H)){
-        lh <- "pl.L"; where <- "TRUE"
+        lh <- "pl.L"; where <- "TRUE"; late <- "FALSE"
       } else {
         lh <- sprintf("CASE WHEN pl.ts_like <= pl.ts_first + %.0f THEN pl.L END", H)
         where <- sprintf("pl.ts_first <= %.0f AND p.ts_listen <= pl.ts_first + %.0f", E - H, H)
+        late <- sprintf("pl.lo > pl.ts_first + %.0f", H)
       }
       # a nl row is kept only as the moment of the like of the variant
       pv <- sprintf("
         pv0 AS (
-          SELECT p.uid, p.song_id, p.n, p.r, p.nl, p.context_4, p.detail, p.source, pl.Ln, pl.L, pl.Lnl, pl.in_fav, %s AS LH
+          SELECT p.uid, p.song_id, p.n, p.r, p.nl, p.context_4, p.detail, p.source, pl.Ln, pl.L, pl.Lnl, pl.in_fav, %s AS LH,
+            CASE WHEN pl.L IS NOT NULL OR NOT coalesce(pl.in_fav, FALSE) THEN NULL WHEN pl.lo IS NULL THEN 'unplaced'
+                 WHEN %s THEN 'after_horizon' WHEN pl.lo <= pl.ts_first THEN 'before_first_play'
+                 ELSE 'placed' END AS other_place,
+            (p.ts_listen < pl.lo) AS before_lo
           FROM p JOIN pl USING (uid, song_id)
           WHERE %s),
-        pv AS (SELECT * FROM pv0 WHERE NOT nl OR (LH IS NOT NULL AND n = Ln))", lh, where)
+        pv AS (SELECT * FROM pv0 WHERE NOT nl OR (LH IS NOT NULL AND n = Ln))", lh, late, where)
       plays <- DBI::dbGetQuery(con, sprintf("
         WITH %s
         SELECT '%s' AS variant, CAST(least(r, %d) AS INTEGER) AS rank_k,
           %s AS like_group,
-          CASE WHEN LH IS NULL AND L IS NULL AND in_fav THEN 'other_like'
+          CASE WHEN other_place = 'placed' AND before_lo THEN 'other_before'
+               WHEN other_place IN ('placed', 'before_first_play') THEN 'other_after'
+               WHEN LH IS NULL AND L IS NULL AND in_fav THEN 'other_like'
                WHEN LH IS NULL THEN 'never_liked' WHEN n < Ln THEN 'before'
                WHEN n = Ln THEN 'at' ELSE 'after' END AS phase,
-          nl, in_fav, context_4, detail, source, CAST(count(*) AS DOUBLE) AS n_plays
+          nl, in_fav, other_place, context_4, detail, source, CAST(count(*) AS DOUBLE) AS n_plays
         FROM pv GROUP BY ALL", pv, v, max_rank + 1L, grp))
       pairs <- DBI::dbGetQuery(con, sprintf("
         WITH %s
-        SELECT '%s' AS variant, like_group, in_fav, CAST(least(np, 200) AS INTEGER) AS n_plays_pair,
+        SELECT '%s' AS variant, like_group, in_fav, other_place, CAST(least(np, 200) AS INTEGER) AS n_plays_pair,
           CAST(count(*) AS DOUBLE) AS n_pairs
         FROM (SELECT uid, song_id, count(*) FILTER (WHERE NOT nl) AS np, any_value(in_fav) AS in_fav,
-                any_value(%s) AS like_group
+                any_value(other_place) AS other_place, any_value(%s) AS like_group
               FROM pv GROUP BY uid, song_id)
         GROUP BY ALL", pv, v, grp))
       list(plays = plays, pairs = pairs)
@@ -271,42 +303,75 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
     list(plays = bind_rows(purrr::map(out, "plays")), pairs = bind_rows(purrr::map(out, "pairs")))
   })
   plays <- bind_rows(purrr::map(res, "plays")) %>%
-    group_by(variant, rank_k, like_group, phase, nl, in_fav, context_4, detail, source) %>%
+    group_by(variant, rank_k, like_group, phase, nl, in_fav, other_place, context_4, detail, source) %>%
     summarize(n_plays = sum(n_plays), .groups = "drop")
   pairs <- bind_rows(purrr::map(res, "pairs")) %>%
-    group_by(variant, like_group, in_fav, n_plays_pair) %>%
+    group_by(variant, like_group, in_fav, other_place, n_plays_pair) %>%
     summarize(n_pairs = sum(n_pairs), .groups = "drop")
   list(plays = as_tibble(plays), pairs = as_tibble(pairs), max_rank = max_rank)
 }
 
 # The like dynamics tables as the summaries read them, under one treatment of the other likes (songs of the
 # favourites with no click: liked outside a play, at a date we do not see). `sample`:
+#  - dated_where_possible (main, decided 2026-12-18): an other like that the Favourites list dates (other_place)
+#    is at risk of a like until the start of its bracket: its plays before that date are kept (like_group
+#    other_like, phase other_before), the later ones are left out. Under a fixed horizon, an other like whose
+#    bracket starts after the horizon was not liked within it: never liked. The other likes that cannot be dated
+#    are left out. In `pairs` (number of plays per song) only the never-liked ones remain: a song followed until
+#    an unknown date has no number of plays;
+#  - all_removed: every other like is left out (as if each had been liked before its first play). Under a fixed
+#    horizon this is not clean: an old song had more time to be liked outside a play than a recent one;
 #  - all_kept: they are counted as never liked, which is what a click-only measure does (the numbers until
-#    2026-12-18). No in_fav in the tables.
-# (Stage 2 of notes/like_routes_plan.md adds "all_removed" and "dated_where_possible".)
+#    2026-12-18).
+# What the three versions are to each other (Gemini review, stage 2b):
+#  - hazard of a click-like at rank k: the likes are the same in the three, the plays at risk are nested, so
+#    all_kept <= dated_where_possible <= all_removed. The true hazard (other likes at risk until the like, whose
+#    date is at or after lo) is between all_kept and dated_where_possible: the main version is still too high,
+#    less so than all_removed. It leaves out plays between lo and the real date of the like, and every play of
+#    the other likes with no date, while keeping all the click-likes of the same users;
+#  - shares (source of the replays, plays per never-liked song, relative propensities): numerator and denominator
+#    both change, so all_removed and all_kept are two other versions, not bounds;
+#  - under a fixed horizon, dated_where_possible only partly removes the problem of all_removed: an other like
+#    made after the horizon is brought back to "never liked" only if the list dates it there.
+# No in_fav in the tables.
 # In `plays`, nl = TRUE marks the likes clicked on a play not counted as listened: one row per such like, phase
 # "at"; not a play (filter !nl for any number of plays). Every summary carries `sample` as a column.
+like_samples <- c("dated_where_possible", "all_removed", "all_kept")
 like_dynamics_sample <- function(like_dynamics, sample = "all_kept"){
-  sample <- match.arg(sample, "all_kept")
-  plays <- like_dynamics$plays %>%
-    mutate(like_group = ifelse(like_group == "other_like", "never", like_group),
-           phase = ifelse(phase == "other_like", "never_liked", phase)) %>%
-    group_by(variant, rank_k, like_group, phase, nl, context_4, detail, source) %>%
+  sample <- match.arg(sample, like_samples)
+  plays <- like_dynamics$plays; pairs <- like_dynamics$pairs
+  if(!"other_place" %in% names(plays)){ plays$other_place <- NA_character_; pairs$other_place <- NA_character_ }
+  oth <- function(d) d$like_group == "other_like"
+  if(sample == "all_kept"){
+    plays <- mutate(plays, phase = ifelse(oth(plays), "never_liked", phase), like_group = ifelse(oth(plays), "never", like_group))
+    pairs <- mutate(pairs, like_group = ifelse(oth(pairs), "never", like_group))
+  } else if(sample == "all_removed"){
+    plays <- plays[!oth(plays), ]; pairs <- pairs[!oth(pairs), ]
+  } else {
+    if(any(oth(pairs)) && !any(pairs$other_place %in% c("placed", "after_horizon")))
+      stop("No other like is dated: make_like_dynamics() was run without like_routes_file")
+    plays <- plays[!(oth(plays) & (plays$other_place %in% c("unplaced", "before_first_play") | plays$phase == "other_after")), ]
+    pairs <- pairs[!(oth(pairs) & pairs$other_place %in% c("unplaced", "before_first_play", "placed")), ]
+    late <- function(d) oth(d) & d$other_place %in% "after_horizon"
+    plays <- mutate(plays, phase = ifelse(late(plays), "never_liked", phase), like_group = ifelse(late(plays), "never", like_group))
+    pairs <- mutate(pairs, like_group = ifelse(late(pairs), "never", like_group))
+  }
+  plays <- plays %>% group_by(variant, rank_k, like_group, phase, nl, context_4, detail, source) %>%
     summarize(n_plays = sum(n_plays), .groups = "drop")
-  pairs <- like_dynamics$pairs %>%
-    mutate(like_group = ifelse(like_group == "other_like", "never", like_group)) %>%
-    group_by(variant, like_group, n_plays_pair) %>%
-    summarize(n_pairs = sum(n_pairs), .groups = "drop")
-  groups <- c("never", "first_sight", "later", "pre_play", "later_nl")
-  stopifnot(all(plays$like_group %in% groups), all(pairs$like_group %in% groups),
-            all(plays$phase %in% c("never_liked", "before", "at", "after")),
+  pairs <- pairs %>% group_by(variant, like_group, n_plays_pair) %>% summarize(n_pairs = sum(n_pairs), .groups = "drop")
+  groups <- c("never", "first_sight", "later", "pre_play", "later_nl", if(sample == "dated_where_possible") "other_like")
+  stopifnot(all(plays$like_group %in% groups), all(pairs$like_group %in% setdiff(groups, "other_like")),
+            all(plays$phase %in% c("never_liked", "before", "at", "after", "other_before")),
+            all(plays$phase[plays$like_group == "other_like"] == "other_before"),
+            all(plays$like_group[plays$phase == "other_before"] == "other_like"),
             all(plays$phase[plays$nl] == "at"), all(pairs$n_plays_pair >= 1))
   list(plays = plays, pairs = pairs, max_rank = like_dynamics$max_rank, sample = sample)
 }
 
 # A1. Discrete-time hazard of the like ------
 # At rank k, the plays "at risk" are the k-th plays of pairs not liked before
-# k (phases before / at / never_liked); events = likes at k (phase "at").
+# k (phases before / at / never_liked, and other_before: plays of an other like before the earliest date it can
+# have been made, sample dated_where_possible); events = likes at k (phase "at").
 # hazard = events / at risk, overall and by the context of the k-th play
 # (dim = context_4, source, detail). share_at_risk = share of at-risk plays at k
 # in that context; share_likes = share of likes at k in that context;
@@ -322,7 +387,7 @@ summarise_like_hazard <- function(like_dynamics, filename = "output/like_hazard.
   mr <- like_dynamics$max_rank
   # listened plays only: a like clicked on a non-listened play is not an event of a play (see make_like_dynamics())
   d <- like_dynamics$plays %>%
-    filter(!nl, phase %in% c("before", "at", "never_liked")) %>%
+    filter(!nl, phase %in% c("before", "at", "never_liked", "other_before")) %>%
     mutate(rank = ifelse(rank_k > mr, paste0(mr + 1, "+"), as.character(rank_k)),
            is_like = phase == "at")
   d <- bind_rows(d, filter(d, rank_k >= 2) %>% mutate(rank = "2+"))
@@ -360,12 +425,21 @@ summarise_like_hazard <- function(like_dynamics, filename = "output/like_hazard.
 }
 
 # Caption of the figures drawn from make_like_dynamics(): songs and plays counted under a right-censoring variant
-like_sample_caption <- function(variant){
+like_sample_caption <- function(variant, sample = NULL, level = "plays"){
   h <- str_match(variant, "^fixed_horizon_(\\d+)m$")[, 2] # NA for "none"
   first <- "Songs first played more than a year after the user's first play"
-  if(is.na(h)) return(paste0(first, "."))
+  # how the likes made outside a play are treated (like_dynamics_sample())
+  other <- if(is.null(sample)) "" else c(
+    dated_where_possible = "\nSongs liked outside a play: counted as not liked until the earliest date their place in the Favourites allows;\nleft out when it gives no date.",
+    all_removed = "\nSongs liked outside a play are left out.",
+    all_kept = "\nSongs liked outside a play are counted as never liked.")[[sample]]
+  # numbers of plays per song: only the other likes dated after the horizon are kept (as never liked)
+  if(level == "pairs" && identical(sample, "dated_where_possible"))
+    other <- if(is.na(h)) "\nSongs liked outside a play are left out." else
+      "\nSongs liked outside a play: never liked if their place in the Favourites puts the like after these months;\nleft out otherwise."
+  if(is.na(h)) return(paste0(first, ".", other))
   paste0(first, "\nand at least ", h, " months before the end of the data;\n",
-         "plays and likes within ", h, " months of the first play.")
+         "plays and likes within ", h, " months of the first play.", other)
 }
 
 # Chance of a like at play k among songs not liked before, by context of play k
@@ -390,7 +464,7 @@ plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "
     labs(title = "Chance of liking a song at its k-th play, if not liked before",
          x = "Play k of the song by the user", y = "Share of plays with a like",
          colour = ctx_lab, linetype = ctx_lab,
-         caption = like_sample_caption(v)) +
+         caption = like_sample_caption(v, unique(like_hazard$sample))) +
     theme(plot.caption = element_text(hjust = 0))
   ggsave(filename, gg, width = 8, height = 5)
   filename
@@ -461,7 +535,7 @@ plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m
     scale_colour_manual(values = liked_colours) +
     labs(x = str_glue("Number of plays {hz} (log scale)"),
          y = "Share of songs played at least x times", colour = NULL,
-         caption = like_sample_caption(variant)) +
+         caption = like_sample_caption(variant, unique(never_liked_survival$sample), level = "pairs")) +
     theme(legend.position = "bottom", plot.caption = element_text(hjust = 0))
   ggsave(filename, gg, width = 8, height = 5)
   filename
@@ -471,7 +545,21 @@ plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m
 # Among all pairs: P(like at play 1 | first-play context) and P(ever liked |
 # first-play context) (ever = within the window, or within H for the
 # fixed-horizon variants).
+# These rates are always computed on all pairs (sample all_kept): leaving out the other likes would turn "share of
+# songs liked at first play" into a share among songs not liked from a page later. Beside the click rates,
+# p_liked_any_route = share of pairs with a click (within the horizon of the variant) or in the favourites with no
+# click (liked outside a play at a date we do not see: whenever, except those the list dates after the horizon).
+# Under a fixed horizon the two routes are not treated alike (a click after the horizon does not count, an undated
+# other like does): quote p_liked_any_route from the variant "none".
+# An other like whose first listened play comes from the Favourites was liked before that play: like pre_play, it
+# is out of the rates and counted apart (n_pre_play_other).
+# Without the favourites table (in_fav all NA) n_other_like and p_liked_any_route are NA.
 summarise_first_play_like_rates <- function(like_dynamics, filename = "output/first_play_like_rates.csv", sample = "all_kept"){
+  if(sample != "all_kept") stop("First-play like rates are computed on all pairs (sample all_kept)")
+  has_fav <- any(!is.na(like_dynamics$plays$in_fav))
+  other <- like_dynamics$plays %>% filter(rank_k == 1, !nl, like_group == "other_like")
+  if(!"other_place" %in% names(other)) other$other_place <- NA_character_
+  other <- other %>% mutate(pre = source == "favourites", late = other_place %in% "after_horizon")
   like_dynamics <- like_dynamics_sample(like_dynamics, sample)
   # one row per pair: its first listened play. Liked at play 1 = like clicked on that play (first_sight);
   # ever liked includes the likes clicked later on non-listened plays (later_nl).
@@ -485,8 +573,15 @@ summarise_first_play_like_rates <- function(like_dynamics, filename = "output/fi
                 n_liked_at_play1 = sum(n_plays[like_group == "first_sight"]),
                 n_ever_liked = sum(n_plays[!like_group %in% c("never", "pre_play")]),
                 n_pre_play = sum(n_plays[like_group == "pre_play"]), .groups = "drop") %>%
-      mutate(dim = dm, p_like_at_play1 = n_liked_at_play1 / n_pairs, p_ever_liked = n_ever_liked / n_pairs) %>%
-      relocate(n_pre_play, .after = last_col())
+      left_join((if(dm == "all") mutate(other, level = "all") else mutate(other, level = .data[[dm]])) %>%
+                  group_by(variant, level) %>%
+                  summarize(n_other_like = sum(n_plays[!pre & !late]), n_pre_play_other = sum(n_plays[pre]), .groups = "drop"),
+                by = c("variant", "level")) %>%
+      mutate(dim = dm, n_other_like = if(has_fav) coalesce(n_other_like, 0) else NA_real_,
+             n_pre_play_other = coalesce(n_pre_play_other, 0), n_pairs = n_pairs - n_pre_play_other,
+             p_like_at_play1 = n_liked_at_play1 / n_pairs, p_ever_liked = n_ever_liked / n_pairs,
+             p_liked_any_route = (n_ever_liked + n_other_like) / n_pairs) %>%
+      relocate(n_pre_play, n_pre_play_other, n_other_like, p_liked_any_route, .after = last_col())
   })) %>%
     group_by(variant, dim) %>% mutate(share_of_pairs = n_pairs / sum(n_pairs)) %>% ungroup() %>%
     select(variant, dim, level, everything())
@@ -507,6 +602,7 @@ summarise_replays_by_source <- function(like_dynamics, filename = "output/replay
                                phase == "after" & like_group == "pre_play" ~ "after_like_pre_play",
                                phase == "after" ~ "after_like_later",
                                phase == "before" ~ "before_like",
+                               phase == "other_before" ~ "before_other_like",
                                nl & like_group == "pre_play" ~ "at_like_nonlistened_pre_play",
                                nl ~ "at_like_nonlistened_later",
                                phase == "at" ~ "at_like",
@@ -521,6 +617,41 @@ summarise_replays_by_source <- function(like_dynamics, filename = "output/replay
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)
   res
+}
+
+# The three treatments of the other likes side by side (like_samples), for the numbers the text quotes: hazard at
+# a few ranks, relative propensity by context at rank 1 and 2+, plays per never-liked song, sources of the replays; and how many other likes are dated.
+# One long table (output/like_samples_comparison.csv): sample x variant x table x item: value, n.
+summarise_like_samples <- function(like_dynamics, samples = like_samples, filename = "output/like_samples_comparison.csv"){
+  tf <- tempfile(fileext = ".csv"); on.exit(unlink(tf))
+  mr <- like_dynamics$max_rank
+  res <- purrr::map_dfr(samples, function(sm){
+    hz <- summarise_like_hazard(like_dynamics, tf, sm) %>% filter(dim == "all", rank %in% c("1", "2", "3", "5", "10", "2+", paste0(mr + 1, "+"))) %>%
+      transmute(variant, table = "hazard", item = paste("rank", rank), value = hazard, n = n_at_risk)
+    sv0 <- summarise_never_liked_survival(like_dynamics, tf, sm) %>%
+      filter(table == "n_plays_distribution", group == "never_liked") %>% mutate(k = as.integer(str_remove(level, fixed("+"))))
+    sv <- purrr::map_dfr(c(1L, 2L, 5L, 10L), function(thr) sv0 %>% group_by(variant) %>%
+      summarize(table = "never_liked_plays", item = paste("share of songs with more than", thr, "plays"),
+                value = sum(n[k > thr]) / sum(n), n = sum(n), .groups = "drop"))
+    rp <- summarise_like_hazard(like_dynamics, tf, sm) %>% filter(dim == "context_4", rank %in% c("1", "2+")) %>%
+      transmute(variant, table = "rel_propensity", item = paste("rank", rank, level), value = rel_propensity, n = n_at_risk)
+    rb <- summarise_replays_by_source(like_dynamics, tf, sm) %>% filter(segment %in% c("never_liked_replays", "after_like_all")) %>%
+      transmute(variant, table = paste0("source_", segment), item = source, value = share, n = n_plays)
+    bind_rows(hz, rp, sv, rb) %>% mutate(sample = sm, .before = 1)
+  })
+  pr <- like_dynamics$pairs %>% filter(like_group == "other_like")
+  if(!"other_place" %in% names(pr)) pr$other_place <- "unplaced"
+  placed <- pr %>% group_by(variant, item = other_place) %>% summarize(n = sum(n_pairs), .groups = "drop_last") %>%
+    mutate(value = n / sum(n), table = "other_likes_dated", sample = "all") %>% ungroup()
+  res <- bind_rows(res, placed) %>% select(sample, variant, table, item, value, n)
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  write_csv(res, filename)
+  res
+}
+misc_like_samples <- function(like_samples_comparison, main_variant = "fixed_horizon_12m"){
+  like_samples_comparison %>% filter(variant == main_variant, !is.na(value)) %>%
+    transmute(name = as.character(str_glue("likesample_{sample}_{table}_{slugify(str_replace(item, fixed('+'), ' plus'))}")), value,
+              description = as.character(str_glue("Treatment of the likes made outside a play = {sample} ({main_variant}): {table}, {item}")))
 }
 
 # Misc numbers for A and B ------
@@ -557,7 +688,7 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
     transmute(name = str_glue("survival_{vs(variant)}_{name0}"), value,
               description = str_glue("Never-liked survival, {vlab(variant)}: {d}"))
   fp <- first_play_like_rates %>% filter(dim != "detail") %>%
-    pivot_longer(c(p_like_at_play1, p_ever_liked, n_pairs, share_of_pairs), names_to = "metric")
+    pivot_longer(c(p_like_at_play1, p_ever_liked, p_liked_any_route, n_pairs, share_of_pairs), names_to = "metric")
   fp <- bind_rows(fp %>% filter(variant == main_variant) %>% mutate(variant = "main"), fp) %>%
     transmute(name = str_glue("firstplay_{vs(variant)}_{slugify(dim)}_{slugify(level)}_{metric}"), value,
               description = str_glue("Pairs by first-play {dim} = {level}, {vlab(variant)}: {metric}"))
@@ -625,8 +756,15 @@ misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_lik
 
 liked_definitions <- c("fav", "click_ever", "click_after", "fav_or_click")
 
+# With nonlistened_file (2026-12-18), the click definitions also see the likes clicked on plays not counted as
+# listened: click_ever counts the pair as liked from that click on (within H of the first play for the horizon
+# variants), and click_after counts the listened plays after it (a listened play in the same second counts as
+# before it). Plays and songs stay those of the listened plays. A like clicked on a non-listened play before the
+# first listened play makes every play of the song a play of a liked song, however long before it was.
+# Limit: a click on a non-listened play of a song that is not in the favourites may be the unlike of a like made
+# from a page; it counts as a like here, as a click on a listened play does.
 make_liked_listening <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file, favorites, window_end,
-                                 horizons_months = c(6, 12), user_subset = NULL){
+                                 horizons_months = c(6, 12), user_subset = NULL, nonlistened_file = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   variants <- c(list(all_plays = NULL, none = NULL),
@@ -641,6 +779,8 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
     DBI::dbExecute(con, "CREATE TEMP TABLE fav_u AS
       SELECT DISTINCT uid.uid, CAST(f.song_id AS BIGINT) AS song_id FROM fav_r f JOIN uid USING (hashed_id)")
   }
+  # LH: plays of rank above LH come after the like (rank of the play of the like; for a like clicked on a
+  # non-listened play, the number of listened plays before it)
   flags <- c(fav = "is_fav", click_ever = "LH IS NOT NULL", click_after = "n > LH",
              fav_or_click = "(is_fav OR LH IS NOT NULL)")
   # Plays are first counted by user x song x context, then by user x song within each dimension, so that songs are
@@ -652,6 +792,7 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
   res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup, annotate_sql = ctx_family_annotate_sql,
+                        nonlistened_file = nonlistened_file,
                         fun = function(con, kept, b){
     DBI::dbExecute(con, "DROP TABLE IF EXISTS p; DROP TABLE IF EXISTS pl;")
     # all plays (the left-censoring selection is the flag is_kept below, the
@@ -664,13 +805,24 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
       FROM s")
     DBI::dbExecute(con, "
       CREATE TEMP TABLE pl AS
-      SELECT q.*, (f.song_id IS NOT NULL) AS is_fav, (q.ts_first > uf.user_first + 31557600) AS is_kept
-      FROM (SELECT uid, song_id, min(ts_listen) AS ts_first,
-              min(n) FILTER (WHERE click_loved = 1) AS L,
-              min(ts_listen) FILTER (WHERE click_loved = 1) AS ts_like
-            FROM p GROUP BY uid, song_id) q
+      WITH x AS (SELECT uid, TRY_CAST(song_id AS BIGINT) AS song_id, min(ts_listen) AS ts_x FROM xs GROUP BY ALL),
+      q AS (SELECT p.uid, p.song_id, min(p.ts_listen) AS ts_first,
+              min(p.n) FILTER (WHERE p.click_loved = 1) AS Lc,
+              min(p.ts_listen) FILTER (WHERE p.click_loved = 1) AS ts_c,
+              any_value(x.ts_x) AS ts_x,
+              count(*) FILTER (WHERE p.ts_listen <= x.ts_x) AS k_x
+            FROM p LEFT JOIN x ON p.uid = x.uid AND TRY_CAST(p.song_id AS BIGINT) = x.song_id GROUP BY p.uid, p.song_id)
+      SELECT q.uid, q.song_id, q.ts_first,
+        CASE WHEN q.ts_x IS NOT NULL AND (q.ts_c IS NULL OR q.ts_x < q.ts_c) THEN q.k_x ELSE q.Lc END AS L,
+        least(q.ts_c, q.ts_x) AS ts_like,
+        (f.song_id IS NOT NULL) AS is_fav,
+        -- a song clicked on a non-listened play during the user's first year was known before (table xb)
+        (q.ts_first > uf.user_first + 31557600 AND b.song_id IS NULL) AS is_kept
+      FROM q
       JOIN uf USING (uid)
-      LEFT JOIN fav_u f ON q.uid = f.uid AND q.song_id = f.song_id")
+      LEFT JOIN fav_u f ON q.uid = f.uid AND TRY_CAST(q.song_id AS BIGINT) = f.song_id
+      LEFT JOIN (SELECT DISTINCT uid, TRY_CAST(song_id AS BIGINT) AS song_id FROM xb) b
+        ON q.uid = b.uid AND TRY_CAST(q.song_id AS BIGINT) = b.song_id")
     DBI::dbExecute(con, "DROP TABLE s") # p holds all that is needed: frees memory and temp space
     users <- purrr::imap(variants, function(H, v){
       if(v == "all_plays"){
@@ -814,7 +966,11 @@ misc_liked_listening <- function(liked_listening_share, main_variant = "fixed_ho
                "user_share_plays_p25", "user_share_plays_median", "user_share_plays_p75", "user_share_plays_mean",
                "user_share_songs_p25", "user_share_songs_median", "user_share_songs_p75",
                "user_share_majority_plays_liked")
-  vlab <- function(v) ifelse(v == "main", paste0("MAIN ESTIMATE (", main_variant, ")"), v)
+  # The estimate to quote is the favourites-based one on all plays (the favourites table says what is liked; a
+  # click is only one of the ways to like, decided 2026-12-18). The click-based numbers under the censoring
+  # variant (still named "main" for the stability of the number names) are a diagnostic.
+  vlab <- function(v, def) case_when(v == "all_plays" & def == "fav" ~ "MAIN ESTIMATE (favourites table, all plays)",
+                                     v == "main" ~ paste0("click-based diagnostic (", main_variant, ")"), TRUE ~ v)
   out <- d %>% select(variant, definition, dim, level, min_plays, all_of(metrics)) %>%
     pivot_longer(all_of(metrics), names_to = "metric") %>%
     # by context_4 / source: pooled shares, per-user median and n only
@@ -823,7 +979,7 @@ misc_liked_listening <- function(liked_listening_share, main_variant = "fixed_ho
                                                         "user_share_songs_median", "n_users")) %>%
     transmute(name = str_glue("likedlisten_{variant}_{definition}_{slugify(dim)}_{slugify(level)}_{metric}"),
               value,
-              description = str_glue("Listening to liked songs ({definition}), {vlab(variant)}, {dim} = {level}: {metric}",
+              description = str_glue("Listening to liked songs ({definition}), {vlab(variant, definition)}, {dim} = {level}: {metric}",
                                      " (per-user stats: users with >= {min_plays} plays in the cell)"))
   out %>% mutate(name = as.character(name), description = as.character(description))
 }
