@@ -91,11 +91,11 @@ summarise_type_prevalence <- function(playlists, filename = out_path("playlist_t
 # families) recomputed. Assumes errors independent across a user's playlists and across categories: with many
 # playlists per user, a small FOR already makes "at least one" likely, so this is an upper-side scenario for types
 # the model misses, not a correction.
-simulate_type_prevalence <- function(playlists, dsl_gold, type_prevalence, B = 200, seed = 20261216,
+simulate_type_prevalence <- function(playlists, dsl_gold, type_prevalence, B = 200, seed = 20261216, sheets = "personal_ctl",
                                      filename = out_path("playlist_types_prevalence_sensitivity.csv")){
   long <- personal_types_long(playlists) %>% distinct(hashed_id, pid, category, .keep_all = TRUE)
   lab <- long %>% distinct(pid, category, .keep_all = TRUE) %>% select(pid, category, pred = value)
-  g <- dsl_gold %>% filter(sheet == "personal_ctl") %>% distinct(playlist_id, .keep_all = TRUE) %>%
+  g <- dsl_gold %>% filter(sheet %in% sheets) %>% distinct(playlist_id, .keep_all = TRUE) %>%
     select(playlist_id, starts_with("gold_")) %>%
     pivot_longer(-playlist_id, names_to = "category", values_to = "y") %>%
     mutate(category = str_remove(category, "^gold_")) %>%

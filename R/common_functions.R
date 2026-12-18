@@ -51,6 +51,16 @@ s3_etags_listing <- function(prefixes = c("records_w3/playlists_annotations_gold
     dplyr::select(Key, ETag) |> dplyr::arrange(Key)
 }
 
+# The rows of s3_etags for the given keys (or the keys matching a regular expression): small targets built with it
+# stand between s3_etags and the downloads, so that a download reruns only when ITS files change on S3, not when
+# any file under the watched prefixes does (2026-12-18).
+etags_of <- function(s3_etags, keys = NULL, pattern = NULL){
+  d <- if(!is.null(pattern)) s3_etags[grepl(pattern, s3_etags$Key), ] else s3_etags[s3_etags$Key %in% keys, ]
+  miss <- setdiff(keys, d$Key)
+  if(length(miss)) stop("not on S3: ", paste(miss, collapse = ", "))
+  d
+}
+
 # TRUE if this exact key exists (a prefix listing would also match "<key>.bak" or "<key>_old").
 s3_exists <- function(key, bucket = "scoavoux"){
   key %in% list_s3_objects(key, bucket)[["Key"]]

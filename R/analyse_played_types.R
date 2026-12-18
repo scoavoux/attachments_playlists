@@ -42,16 +42,25 @@ played_type_populations <- function(played_playlists, production_input_file, pro
 }
 
 # DSL-corrected shares of plays by type, for each source and pooled (all played-from; all playlists).
+# sheets: the validation sheets of each source for this sample (dsl_sheets_by_sample). frame_pi: optional table
+# (sheet, playlist_id, pi) of inclusion probabilities in the frame of the draws proportional to plays, for a sample
+# that is a subpopulation of that frame (non-sharers; see R/annotation_dsl.R).
 summarise_played_type_shares <- function(played_playlists, production_input_file, production_labels, dsl_gold,
+                                         sheets = dsl_sheets_by_sample$control, frame_pi = NULL,
                                          filename = out_path("played_types_shares.csv")){
   pops <- played_type_populations(played_playlists, production_input_file, production_labels)
-  sheets <- list(own = "personal_ctl", friends = "friends_ctl", editorial = c("editorial", "pilot"))
   strata <- purrr::imap(pops, function(p, s){
-    g <- dsl_gold_in_pop(dsl_gold, p, sheets[[s]])
-    message(sprintf("DSL plays, %s: %d playlists, %d drawn playlists coded in it (%d drawn outside, dropped)",
-                    s, nrow(p), nrow(g), attr(g, "n_dropped")))
-    list(pop = p, gold = g)
+    # own playlists: simple random sample, pi = n / N within the population (stored pi not used)
+    g <- if(s == "own") dsl_gold_in_pop(dsl_gold |> mutate(pi = NA_real_), p, sheets[[s]])
+         else dsl_gold_in_pop(dsl_gold, p, sheets[[s]], pi = frame_pi)
+    message(sprintf("DSL plays, %s (%s): %d playlists, %d drawn playlists coded (%d outside the population kept with weight 0, %d dropped); pi from the %s",
+                    s, paste(sheets[[s]], collapse = " + "), nrow(p), nrow(g), attr(g, "n_outside"), attr(g, "n_dropped"),
+                    attr(g, "pi_source")))
+    list(pop = p, gold = g, pi_source = if(nrow(g)) attr(g, "pi_source") else "none (not corrected)")
   })
+  design <- tibble(source = names(strata), sheets = purrr::map_chr(sheets[names(strata)], paste, collapse = " + "),
+                   n_gold = purrr::map_int(strata, ~ nrow(.x$gold)), pi_source = purrr::map_chr(strata, "pi_source"))
+  strata <- purrr::map(strata, ~ .x[c("pop", "gold")])
   res <- bind_rows(
     purrr::imap(strata, ~ dsl_shares(list(.x)) |> mutate(source = .y)) |> bind_rows(),
     dsl_shares(strata[c("friends", "editorial")]) |> mutate(source = "others"),
@@ -62,7 +71,9 @@ summarise_played_type_shares <- function(played_playlists, production_input_file
   write_csv(res, filename)
   cov <- attr(pops, "coverage") |> mutate(plays_other_of_own = attr(pops, "plays_other_of_own"))
   write_csv(cov, paste0(tools::file_path_sans_ext(filename), "_coverage.csv"))
+  write_csv(design, paste0(tools::file_path_sans_ext(filename), "_design.csv"))
   attr(res, "coverage") <- cov
+  attr(res, "design") <- design
   res
 }
 

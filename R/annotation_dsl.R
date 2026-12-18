@@ -17,28 +17,44 @@
 # and, for editorial, round 1), with n = the drawn playlists that are in it: an approximation.
 # Strata (own, friends', editorial playlists) have their own sample: totals and variances add up.
 #
-# Gold samples (one per stratum of the control group's production input):
-#   personal_ctl  own playlists, simple random sample of the production input (round 2, 2026-12-07)
-#   friends_ctl   other users' playlists played from, proportional to plays (round 2). Its frame was the input of
-#                 2026-12-07, before the 2026-12-16 fetch of the remaining played-from titles: those (about 8% of
-#                 the friends' and editorial plays) had no chance to be drawn. Limitation accepted (2026-12-16).
-#   editorial + pilot  editorial playlists played from, proportional to plays, drawn in round 1 from the
-#                 respondents' plays, not the control group's: p_j is computed from the control group's plays, and
-#                 editorial playlists the control group never played are dropped. Approximation accepted (2026-12-16).
-# The respondents' own playlists (sheet personal) are not part of the control group's population: not used.
-
-dsl_sheet_stratum <- c(personal_ctl = "personal", friends_ctl = "friends", editorial = "editorial", pilot = "editorial")
+# Gold samples, by analysis sample (dsl_sheets_by_sample; 2026-12-18, notes/sample_switch_plan.md section 4):
+#   control      own = personal_ctl (simple random sample of the control group's own playlists, round 2);
+#                friends = friends_ctl (other users' playlists played from, proportional to plays, round 2; its frame
+#                was the input of 2026-12-07, before the 2026-12-16 fetch: about 8% of the friends' and editorial
+#                plays had no chance to be drawn, limitation accepted);
+#                editorial = editorial + pilot (drawn in round 1 from the RESPONDENTS' plays: pi is computed from
+#                the control group's plays, and editorial playlists it never played are dropped; approximation
+#                accepted 2026-12-16)
+#   respondents  own = personal (batches 1-5 of the respondents' sheet: simple random sample of their own playlists;
+#                its frame left out the round-1 playlists and predates the France rule);
+#                friends = friends_resp (TO DRAW in the respondents' store, proportional to plays, with pi stored
+#                in the sample file; until it is coded the friends' stratum is NOT corrected);
+#                editorial = editorial + pilot (their own frame, as approximated by today's plays)
+#   nonsharers   the respondents' samples, used as DOMAIN estimates: a simple random sample of own playlists is
+#                still one within the non-sharers' playlists; for the samples proportional to plays, pi must be
+#                the one of the frame (all respondents' plays), read from the file written by the respondents'
+#                store (dsl_pi_file), and the drawn playlists outside the domain stay in the variance with weight 0.
+dsl_sheet_stratum <- c(personal = "personal", personal_ctl = "personal", friends_ctl = "friends", friends_resp = "friends",
+                       editorial = "editorial", pilot = "editorial")
+dsl_sheets_by_sample <- list(
+  control     = list(own = "personal_ctl", friends = "friends_ctl",  editorial = c("editorial", "pilot")),
+  respondents = list(own = "personal",     friends = "friends_resp", editorial = c("editorial", "pilot")),
+  nonsharers  = list(own = "personal",     friends = "friends_resp", editorial = c("editorial", "pilot")))
 
 # One row per sampled playlist with the hand codes of its title (rules applied, as in the eval sets):
-# sheet, stratum, sample_id, playlist_id, gold_<category> (0/1, NA when contested).
-build_dsl_gold <- function(final_files, sample_file, sample_round2_file){
-  smp1 <- read_csv(sample_file, col_types = cols(.default = "c"))
-  smp2 <- read_csv(sample_round2_file, col_types = cols(.default = "c"))
+# sheet, stratum, sample_id, playlist_id, pi (inclusion probability stored at the draw, NA for the older samples),
+# gold_<category> (0/1, NA when contested). All the finalized sheets; each analysis picks its own (dsl_sheets_by_sample).
+# sample_files: the sample files (first draw, round 2, respondents' friends), sample ids unique across them.
+build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
+  smp <- purrr::map(sample_files, function(f){
+    d <- read_csv(f, col_types = cols(.default = "c"))
+    if(!"pi" %in% names(d)) d$pi <- NA_character_
+    d |> transmute(sample_id, playlist_id, pi = as.numeric(pi)) }) |> bind_rows()
+  if(anyDuplicated(smp$sample_id)) stop("a sample id is in two sample files")
   no_corr <- tibble(title_norm = character(), category = character(), value = integer(), reason = character())
   out <- purrr::map(final_files, function(f){
-    sh <- sub("^validation_(.*)_coder1_final\\.csv$", "\\1", basename(f))
+    sh <- sub(paste0("^validation_(.*)_", coder, "_final\\.csv$"), "\\1", basename(f))
     if(!sh %in% names(dsl_sheet_stratum)) return(NULL)
-    smp <- if(sh == "pilot") smp1 else smp2
     read_csv(f, col_types = cols(.default = "c")) |>
       mutate(across(all_of(annotation_categories), as.integer), title = str_trim(title), title_norm = norm_title(title)) |>
       (\(d) if(anyDuplicated(d$title_norm)) stop(sh, ": a normalized title is on two rows of ", basename(f)) else d)() |>
@@ -47,9 +63,9 @@ build_dsl_gold <- function(final_files, sample_file, sample_round2_file){
       separate_rows(sample_ids, sep = "\\s+") |> filter(sample_ids != "") |>
       transmute(sheet = sh, stratum = dsl_sheet_stratum[[sh]], sample_id = sample_ids,
                 across(all_of(annotation_categories), ~ .x, .names = "gold_{.col}")) |>
-      left_join(smp |> select(sample_id, playlist_id), by = "sample_id", relationship = "many-to-one")
+      left_join(smp, by = "sample_id", relationship = "many-to-one")
   }) |> bind_rows()
-  if(!nrow(out)) stop("no validation sheet of the control group's strata among the final files")
+  if(!nrow(out)) stop("no validation sheet among the final files")
   if(anyNA(out$playlist_id)) stop(sum(is.na(out$playlist_id)), " coded sample ids are not in the sample files")
   if(anyDuplicated(out$sample_id)) stop("a sample id is coded twice")
   out |> mutate(playlist_id = normid_r(playlist_id))
@@ -84,6 +100,9 @@ dsl_inclusion <- function(d, n){
 # the population; gold: the drawn playlists (w, inclusion probability pi, yhat, y). A drawn playlist without hand code
 # for the outcome (y NA, contested) is left out and the correction scaled up by n / n_ok (missing at random).
 dsl_total <- function(pop_w, pop_yhat, gold_w, gold_pi, gold_yhat, gold_y){
+  if(!length(gold_y))   # stratum without hand-coded sample: prediction only
+    return(tibble(total_pred = sum(pop_w * pop_yhat), correction = 0, var = NA_real_, weight = sum(pop_w),
+                  n_gold = 0L, n_pop = length(pop_w)))
   if(anyNA(pop_w) || anyNA(pop_yhat) || anyNA(gold_w) || anyNA(gold_pi)) stop("NA weight, prediction or inclusion probability")
   ok <- !is.na(gold_y) & !is.na(gold_yhat)
   n <- length(gold_y); k <- sum(ok)
@@ -114,10 +133,22 @@ dsl_shares <- function(strata, cats = type_order, level = 0.95){
     if(anyDuplicated(s$pop$playlist_id)) stop("population with duplicated playlist ids")
     if(anyDuplicated(s$gold$playlist_id)) stop("a playlist is drawn twice")
     if(anyNA(as.matrix(s$pop[paste0("an_", cats)]))) stop("population with missing production labels")
-    if(!nrow(s$gold)) stop("no drawn playlist in the population")
-    pi <- dsl_inclusion(s$pop$d, nrow(s$gold))
-    s$gold$pi <- pi[match(s$gold$playlist_id, s$pop$playlist_id)]
-    if(anyNA(s$gold$pi)) stop("drawn playlists outside the population")
+    if(!nrow(s$gold)){
+      # no hand-coded sample for this stratum (yet): its shares are the production labels, not corrected, no variance
+      warning("a stratum has no hand-coded playlist: NOT corrected, no standard error")
+      s$gold$pi <- numeric()
+      return(s)
+    }
+    if("pi" %in% names(s$gold) && !anyNA(s$gold$pi)){
+      # inclusion probabilities of the frame the sample was drawn from (stored at the draw, or read from the frame's
+      # store): right for a subpopulation too. Drawn playlists outside the population have w = 0 (dsl_gold_in_pop()).
+      if(any(s$gold$pi <= 0 | s$gold$pi > 1)) stop("stored inclusion probabilities outside (0, 1]")
+    } else {
+      if("pi" %in% names(s$gold) && any(!is.na(s$gold$pi))) stop("some drawn playlists have a stored inclusion probability and others not")
+      pi <- dsl_inclusion(s$pop$d, nrow(s$gold))
+      s$gold$pi <- pi[match(s$gold$playlist_id, s$pop$playlist_id)]
+      if(anyNA(s$gold$pi)) stop("drawn playlists outside the population")
+    }
     s
   })
   purrr::imap(outs, function(f, name){
@@ -133,19 +164,43 @@ dsl_shares <- function(strata, cats = type_order, level = 0.95){
     select(outcome, family, share_pred, share_dsl, se, lo, hi, n_gold, n_pop)
 }
 
-# Gold rows of one stratum matched to the population: the production label and w of each drawn playlist. Drawn
-# playlists outside the population are dropped (counted in attr "n_dropped"). pop: one row per playlist.
-dsl_gold_in_pop <- function(dsl_gold, pop, sheets){
+# Gold rows of one stratum matched to the population: the production label and w of each drawn playlist. pop: one
+# row per playlist. pi: optional table (sheet, playlist_id, pi) of inclusion probabilities in the frame of the draw,
+# which replaces the pi stored in the gold (NA for the older samples).
+# - Without any pi (older samples, used in the population they approximate): drawn playlists outside the population
+#   are dropped (counted in attr "n_dropped"), and dsl_shares() computes pi from the population.
+# - With pi for every drawn playlist: the drawn playlists outside the population are KEPT with w = 0 and labels 0
+#   (domain estimation: they add nothing to the correction and stay in the variance).
+dsl_gold_in_pop <- function(dsl_gold, pop, sheets, pi = NULL){
   g <- filter(dsl_gold, sheet %in% sheets)
-  m <- inner_join(g, select(pop, -any_of("d")), by = "playlist_id", relationship = "many-to-one")
-  attr(m, "n_dropped") <- nrow(g) - nrow(m)
+  if(!"pi" %in% names(g)) g$pi <- NA_real_
+  if(!is.null(pi)){
+    # drawn playlists that are not in the frame's file were outside the frame's population (no usable title or
+    # label there): they are outside this subpopulation too, and are dropped as in the frame's own estimate
+    n0 <- nrow(g)
+    g <- g |> select(-pi) |> inner_join(pi |> filter(sheet %in% sheets) |> distinct(sheet, playlist_id, pi),
+                                          by = c("sheet", "playlist_id"), relationship = "many-to-one")
+    n_noframe <- n0 - nrow(g)
+  } else n_noframe <- 0L
+  popj <- select(pop, -any_of("d"))
+  if(nrow(g) && !anyNA(g$pi)){
+    m <- left_join(g, popj, by = "playlist_id", relationship = "many-to-one")
+    out <- is.na(m$w)
+    m$w[out] <- 0
+    for(k in grep("^an_", names(popj), value = TRUE)) m[[k]][out] <- 0L
+    attr(m, "n_dropped") <- n_noframe; attr(m, "n_outside") <- sum(out); attr(m, "pi_source") <- "frame"
+    return(m)
+  }
+  if(nrow(g) && any(!is.na(g$pi))) stop("some drawn playlists have a stored inclusion probability and others not")
+  m <- inner_join(select(g, -pi), popj, by = "playlist_id", relationship = "many-to-one")
+  attr(m, "n_dropped") <- nrow(g) - nrow(m); attr(m, "n_outside") <- 0L; attr(m, "pi_source") <- "population"
   m
 }
 
-# Shares of own playlists by type (table of types, RQ2), corrected with personal_ctl: population = the annotated
+# Shares of own playlists by type (table of types, RQ2), corrected with the sample's own-playlists sheet: population = the annotated
 # own playlists of `playlists` (as compute_descriptive_stats; production labels are all present or all missing),
 # one row per playlist id, unweighted, simple random sample.
-dsl_playlist_shares <- function(playlists, dsl_gold){
+dsl_playlist_shares <- function(playlists, dsl_gold, sheets = "personal_ctl"){
   an_cols <- paste0("an_", type_order)
   pop <- filter_personal_playlists(playlists) |> filter(if_all(all_of(an_cols), ~ !is.na(.x))) |>
     transmute(playlist_id = normid_r(playlist_id), across(all_of(an_cols)), w = 1, d = 1)
@@ -153,8 +208,44 @@ dsl_playlist_shares <- function(playlists, dsl_gold){
     message(sprintf("DSL own playlists: %d duplicated playlist ids kept once", sum(duplicated(pop$playlist_id))))
     pop <- distinct(pop, playlist_id, .keep_all = TRUE)
   }
-  gold <- dsl_gold_in_pop(dsl_gold, pop, "personal_ctl")
+  gold <- dsl_gold_in_pop(dsl_gold |> mutate(pi = NA_real_), pop, sheets)   # simple random sample: pi = n / N in the population
   message(sprintf("DSL own playlists: %d drawn playlists coded, %d outside the annotated own playlists (dropped)",
                   nrow(gold) + attr(gold, "n_dropped"), attr(gold, "n_dropped")))
   dsl_shares(list(list(pop = pop, gold = gold)))
+}
+
+# Inclusion probabilities of the drawn playlists of the samples proportional to plays, in THIS sample's population
+# (the frame of the draw, or its approximation by today's plays): one row per sheet and drawn playlist of the
+# population (sheet, playlist_id, pi, frame). Written to S3 for the samples that are subpopulations of this one
+# (non-sharers read the respondents' file): there, pi must be the frame's, not one recomputed from their own plays.
+write_dsl_frame_pi <- function(played_playlists, production_input_file, production_labels, dsl_gold, sheets, sample,
+                               dest = out_path("dsl_frame_pi.csv"),
+                               key = paste0(annotation_s3_folder, "/dsl_frame_pi/dsl_frame_pi_", sample, ".csv")){
+  pops <- played_type_populations(played_playlists, production_input_file, production_labels)
+  out <- purrr::map(c("friends", "editorial"), function(src){
+    g <- dsl_gold_in_pop(dsl_gold, pops[[src]], sheets[[src]])
+    if(!nrow(g)) return(NULL)
+    if(identical(attr(g, "pi_source"), "population")){
+      pi <- dsl_inclusion(pops[[src]]$d, nrow(g))
+      g$pi <- pi[match(g$playlist_id, pops[[src]]$playlist_id)]
+    } else g <- filter(g, w > 0)
+    g |> transmute(sheet, playlist_id, pi, frame = sample, pi_source = attr(g, "pi_source"))
+  }) |> bind_rows()
+  if(is.null(out) || !nrow(out)) out <- tibble(sheet = character(), playlist_id = character(), pi = numeric(),
+                                               frame = character(), pi_source = character())
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  write_csv(out, dest)
+  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
+  dest
+}
+
+# The frame's file for a subpopulation sample (NULL when the sample is its own frame). Stops if the frame's store
+# has not written it yet: run the frame's sample first, at least up to dsl_frame_pi_file.
+read_dsl_frame_pi <- function(frame_sample, dest = temp_path("dsl_frame_pi_parent.csv")){
+  key <- paste0(annotation_s3_folder, "/dsl_frame_pi/dsl_frame_pi_", frame_sample, ".csv")
+  if(!s3_exists(key)) stop("no inclusion probabilities of the frame on S3 (", key, "): run the '", frame_sample,
+                           "' sample up to dsl_frame_pi_file first")
+  d <- read_csv(fetch_s3_file(key, dest), col_types = "ccdcc")
+  attr(d, "etag") <- list_s3_objects(key)$ETag[1]
+  d
 }

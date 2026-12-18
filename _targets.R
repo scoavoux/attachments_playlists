@@ -104,6 +104,10 @@ annotation_input_keys <- c(
 annotation_validation_sizes <- c(personal = 1000, friends = 250, editorial = 200, pilot = 50)
 annotation_validation_seed  <- 20261206
 annotation_validation_sheets_r2 <- c("personal_ctl", "friends_ctl", "editorial")   # round-2 sheets
+# Validation sheets used to correct this sample's shares (R/annotation_dsl.R), and, for a sample that is a
+# subpopulation of another one, the sample whose plays were the frame of the draws proportional to plays
+dsl_sheets       <- dsl_sheets_by_sample[[sample_name]]
+dsl_frame_sample <- c(control = NA, respondents = NA, nonsharers = "respondents")[[sample_name]]
 # Annotation strategies (R/annotation_strategies.R), scored on the search set (tuning: annotation_strategy_scores)
 # and on every validation sample (annotation_validation_scores, the numbers the paper reports).
 # Predictions are FETCHED from S3 (records_w3/playlists_annotations_gold/predictions/)
@@ -308,7 +312,15 @@ list(
   # Playlists data
   # ETags of the hand-made S3 inputs: the downloads below take it as an argument, so they rerun when S3 changes
   tar_target(s3_etags,             s3_etags_listing(), cue = tar_cue("always")),
-  tar_target(automatic_favourites_file, { s3_etags; fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
+  # (the etags_* targets: each download reruns only when its own files change on S3)
+  tar_target(etags_fixed_inputs,   etags_of(s3_etags, c("records_w3/playlists_played/automatic_favourites_ids.csv",
+                                                        "records_w3/playlists_editorial/deezer_editorial_playlists.csv",
+                                                        "records_w3/playlists_editorial/editorial_annotated.csv",
+                                                        unlist(purrr::map(gold_sets, "s3_key")))),
+                                   format = "rds", repository = "local"),
+  tar_target(etags_annotation_inputs, etags_of(s3_etags, annotation_input_keys), format = "rds", repository = "local"),
+  tar_target(etags_production,     etags_of(s3_etags, pattern = annotation_production_pattern), format = "rds", repository = "local"),
+  tar_target(automatic_favourites_file, { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
                                                       temp_path("automatic_favourites_ids.csv")) },
                                     format = "file", repository = "local"),
   tar_target(playlists_raw,        make_playlist_data(users = users, automatic_favourites_file)),
@@ -317,8 +329,7 @@ list(
              format = "rds", cue = tar_cue(mode = "always")),
   # Production labels (Mistral batch, R/annotation_production.R), joined by playlist id. The GPT-5.1 files above
   # are still listed for the legacy classifier diagnostics.
-  tar_target(annotation_production_pred_file, { s3_etags; fetch_s3_file(annotation_production_key,
-                                                  "data/annotation/production/pred_mistral_large_v9.json") },
+  tar_target(annotation_production_pred_file, fetch_production_pred_files(etags_production),
                                     format = "file", repository = "local"),
   tar_target(annotation_production_labels, read_production_labels(annotation_production_pred_file)),
   tar_target(playlists,            add_production_labels(annotation_production_labels, playlists_raw)),
@@ -386,7 +397,7 @@ list(
   # Socio-demographic targets: see socdem_targets (respondents sample only)
 
   # Classifier quality (R/classifier_diagnostics.R) ------
-  tar_target(gold_files,            { s3_etags; purrr::map_chr(gold_sets, function(g)
+  tar_target(gold_files,            { etags_fixed_inputs; purrr::map_chr(gold_sets, function(g)
                                       if(!is.null(g$s3_key)) fetch_s3_file(g$s3_key, g$file) else g$file) },
                                     format = "file", repository = "local"),
   tar_target(gold_standards,        { gold_files; read_gold_standards(gold_files, gold_sets) }),
@@ -403,7 +414,7 @@ list(
   tar_target(classifier_diagnostics_legacy, read_classifier_diagnostics_legacy(classifier_diagnostics_legacy_file)),
 
   # Hand-coded titles (R/annotation_gold.R) and annotation strategies (R/annotation_strategies.R) ------
-  tar_target(annotation_input_files, { s3_etags; fetch_annotation_inputs(annotation_input_keys) },
+  tar_target(annotation_input_files, { etags_annotation_inputs; fetch_annotation_inputs(annotation_input_keys) },
                                     format = "file", repository = "local"),
   # one row per coding, rules applied; attributes: contested codes, number of tracklist corrections
   tar_target(annotation_dev_set,    build_annotation_dev_set(setNames(annotation_input_files, names(annotation_input_keys))),
@@ -434,6 +445,10 @@ list(
                                       annotation_input_files[names(annotation_input_keys) == "played_titles"], editorial_raw_file,
                                       automatic_favourites_file,
                                       dest = paste0("data/annotation/production/annotation_input_", sample_params$sample, ".csv")),
+                                    format = "file", repository = "local"),
+  # Playlists of this sample's input without a label yet: the input of the next batch run (see the function)
+  tar_target(annotation_todo_file,  write_annotation_todo(annotation_production_input, annotation_production_labels,
+                                      dest = paste0("data/annotation/production/annotation_todo_", sample_params$sample, ".csv")),
                                     format = "file", repository = "local"),
   tar_target(annotation_validation_sample_round2, draw_annotation_validation_round2(
                                       annotation_production_input, annotation_validation_sample,
@@ -502,10 +517,10 @@ list(
 
   # Editorial playlists (scraped public Deezer playlists; kept on S3 in records_w3/playlists_editorial/, not in
   # the public repo; downloaded to data/editorial/, which is gitignored) ------
-  tar_target(editorial_raw_file,    { s3_etags; fetch_s3_file("records_w3/playlists_editorial/deezer_editorial_playlists.csv",
+  tar_target(editorial_raw_file,    { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_editorial/deezer_editorial_playlists.csv",
                                                   "data/editorial/deezer_editorial_playlists.csv") },
                                     format = "file", repository = "local"),
-  tar_target(editorial_annotated_file, { s3_etags; fetch_s3_file("records_w3/playlists_editorial/editorial_annotated.csv",
+  tar_target(editorial_annotated_file, { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_editorial/editorial_annotated.csv",
                                                      "data/editorial/editorial_annotated.csv") },
                                     format = "file", repository = "local"),
   tar_target(editorial,             read_editorial_annotated(editorial_annotated_file)),
@@ -519,12 +534,13 @@ list(
 
   # Playlist types for RQ2 (R/analyse_playlist_types.R) ------
   # DSL correction of the shares with the hand-coded validation samples (R/annotation_dsl.R)
-  tar_target(dsl_gold,              build_dsl_gold(annotation_validation_final, annotation_validation_sample,
-                                                   annotation_validation_sample_round2)),
-  tar_target(type_shares_dsl,       dsl_playlist_shares(playlists, dsl_gold), repository = "local"),
+  tar_target(dsl_gold,              build_dsl_gold(annotation_validation_final,
+                                                   c(annotation_validation_sample, annotation_validation_sample_round2))),
+  tar_target(type_shares_dsl,       dsl_playlist_shares(playlists, dsl_gold, sheets = dsl_sheets$own), repository = "local"),
   tar_target(types_table,           make_playlist_types_table(desc_stats, type_shares_dsl), repository = "local"),
   tar_target(type_prevalence,       summarise_type_prevalence(playlists), format = "rds", repository = "local"),
-  tar_target(type_prevalence_sim,   simulate_type_prevalence(playlists, dsl_gold, type_prevalence), format = "rds", repository = "local"),
+  tar_target(type_prevalence_sim,   simulate_type_prevalence(playlists, dsl_gold, type_prevalence, sheets = dsl_sheets$own),
+                                    format = "rds", repository = "local"),
   tar_target(gg_type_prevalence,    plot_type_prevalence(type_prevalence_sim), repository = "local", format = "file"),
   tar_target(liked_share,           summarise_liked_share_by_type(playlists, playlist_membership_file, favorites, like_clicks_file),
                                     repository = "local"),
@@ -535,8 +551,16 @@ list(
                                     format = "rds"),
   tar_target(played_scope,          summarise_played_playlists_scope(played_playlists, playlists, editorial), repository = "local"),
   # Share of plays by playlist type: own, friends' and editorial playlists, DSL-corrected (R/analyse_played_types.R)
+  # Inclusion probabilities of the samples proportional to plays in this sample's plays, written to S3 for the samples
+  # that are subpopulations of it; a subpopulation sample (dsl_frame_sample) reads its frame's file at every run
+  tar_target(dsl_frame_pi_file,     write_dsl_frame_pi(played_playlists, annotation_production_input, annotation_production_labels,
+                                                       dsl_gold, dsl_sheets, sample_name),
+                                    format = "file", repository = "local"),
+  tar_target(dsl_frame_pi,          if(is.na(dsl_frame_sample)) NULL else read_dsl_frame_pi(dsl_frame_sample),
+                                    format = "rds", repository = "local", cue = tar_cue("always")),
   tar_target(played_type_shares,    summarise_played_type_shares(played_playlists, annotation_production_input,
-                                                                 annotation_production_labels, dsl_gold),
+                                                                 annotation_production_labels, dsl_gold,
+                                                                 sheets = dsl_sheets, frame_pi = dsl_frame_pi),
                                     format = "rds", repository = "local"),
   tar_target(gg_played_type_shares, plot_played_type_shares(played_type_shares), repository = "local", format = "file"),
   tar_target(playlist_types_numbers, bind_rows(misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,
