@@ -557,8 +557,18 @@ list(
                                                          horizons_months = censoring_horizons),
                                     format = "rds"),
   tar_target(liked_listening_share, summarise_liked_listening(liked_listening, min_plays = liked_listening_min_plays), repository = "local"),
-  tar_target(liked_listening_numbers, misc_liked_listening(liked_listening_share,
-                                                           main_variant = censoring_main_variant), repository = "local"),
+  # Check (2026-12-18): songs in the favourites with no like click seen (output/like_click_coverage.csv)
+  tar_target(like_click_coverage,   summarise_like_click_coverage(liked_listening), repository = "local"),
+  tar_target(liked_listening_numbers, bind_rows(misc_liked_listening(liked_listening_share, main_variant = censoring_main_variant),
+                                                misc_like_click_coverage(like_click_coverage, main_variant = censoring_main_variant)),
+                                    repository = "local"),
+
+  # Check (2026-12-18, R/analyse_fav_order.R): where do the favourites without a like click sit in the favourites
+  # list (ordered by date of the like), and were they played around the date of their like?
+  tar_target(fav_order_check,       make_fav_order_check(streams_file, playlists_raw), format = "rds"),
+  tar_target(fav_order,             summarise_fav_order(fav_order_check), repository = "local"),
+  tar_target(gg_fav_order_rank,     plot_fav_order_rank(fav_order), repository = "local", format = "file"),
+  tar_target(gg_fav_order_bracket,  plot_fav_order_bracket(fav_order), repository = "local", format = "file"),
 
   # Archiving regimes, EXPLORATORY (R/analyse_regimes.R) (C) ------
   tar_target(playlist_membership_file, make_playlist_membership_file(playlists_raw),

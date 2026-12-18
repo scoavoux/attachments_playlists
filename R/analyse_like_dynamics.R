@@ -669,6 +669,53 @@ summarise_liked_listening <- function(liked_listening, min_plays = 100,
   res
 }
 
+# Check: does the click on the like button (click_loved, seen only during a play) catch the songs of the favourites?
+# Added 2026-12-18 after replays_by_source showed "never liked" songs replayed from the favourites playlist.
+# Songs (user x song pairs) and plays are split in four groups, by variant x dim x level:
+#  - both       : in the favourites snapshot and a like click seen;
+#  - fav_only   : in the favourites snapshot, no like click seen ("never liked" in the click-based analyses:
+#                 like at first sight, like hazard, lasting love, replays by source);
+#  - click_only : like click seen, not in the snapshot (un-liked since);
+#  - neither.
+# Derived from the counts of make_liked_listening() (both = fav + click_ever - fav_or_click): no new pass over the plays.
+# The snapshot has no dates: in the fixed-horizon variants a fav_only song may have been liked after the horizon.
+summarise_like_click_coverage <- function(liked_listening, filename = "output/like_click_coverage.csv"){
+  tot <- liked_listening$users %>%
+    group_by(variant, dim, level) %>%
+    summarize(across(c(n_plays, n_songs, matches("^n_(plays|songs)_(fav|click_ever|fav_or_click)$")), sum), .groups = "drop")
+  res <- bind_rows(lapply(c("songs", "plays"), function(u){
+    g <- function(x) tot[[paste0("n_", u, x)]]
+    tot %>% transmute(variant, dim, level, unit = u, n = g(""), n_fav = g("_fav"), n_click = g("_click_ever"),
+                      n_both = n_fav + n_click - g("_fav_or_click"), n_fav_only = n_fav - n_both,
+                      n_click_only = n_click - n_both, n_neither = n - g("_fav_or_click"))
+  })) %>%
+    mutate(share_fav_with_click = n_both / n_fav,                      # coverage of the favourites by the click
+           share_click_in_fav = n_both / n_click,                      # clicked likes still in the favourites
+           share_no_click_in_fav = n_fav_only / (n_fav_only + n_neither)) # "never liked" that are in the favourites
+  pps <- res %>% select(variant, dim, level, unit, n_both, n_fav_only, n_click_only, n_neither) %>%
+    pivot_longer(starts_with("n_"), names_to = "group", names_prefix = "n_") %>%
+    pivot_wider(names_from = unit, values_from = value) %>%
+    transmute(variant, dim, level, group = paste0("plays_per_song_", group), value = plays / songs) %>%
+    pivot_wider(names_from = group, values_from = value)
+  res <- left_join(res, pps, by = c("variant", "dim", "level")) %>% arrange(variant, dim, level, desc(unit))
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  write_csv(res, filename)
+  res
+}
+
+# Misc numbers of the check: all songs / plays (dim = all), main censoring variant and no censoring
+misc_like_click_coverage <- function(like_click_coverage, main_variant = "fixed_horizon_12m"){
+  like_click_coverage %>%
+    filter(dim == "all", variant %in% c(main_variant, "none", "all_plays")) %>%
+    select(variant, unit, starts_with("share_"), starts_with("plays_per_song_")) %>%
+    pivot_longer(-c(variant, unit), names_to = "metric") %>%
+    filter(!is.na(value), unit == "songs" | str_detect(metric, "^share_")) %>%
+    mutate(unit = ifelse(str_detect(metric, "^plays_per_song_"), "", paste0("_", unit))) %>%
+    transmute(name = as.character(str_glue("likecov_{variant}_{metric}{unit}")), value,
+              description = as.character(str_glue("Like click vs favourites snapshot, {variant}: {metric}{unit}",
+                                                  " (fav = in the snapshot, click = like click seen during a play)")))
+}
+
 # Misc numbers: overall and by context_4 / source, for the populations that
 # fit each definition (fav and fav_or_click: all_plays; click_*: the main
 # censoring variant, duplicated under "main", and all_plays), plus the
