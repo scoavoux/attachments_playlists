@@ -558,6 +558,8 @@ list(
   tar_target(fav_order,             summarise_fav_order(fav_order_check), repository = "local"),
   tar_target(gg_fav_order_rank,     plot_fav_order_rank(fav_order), repository = "local", format = "file"),
   tar_target(gg_fav_order_bracket,  plot_fav_order_bracket(fav_order), repository = "local", format = "file"),
+  # Provisional like routes figure (will change with notes/like_routes_plan.md)
+  tar_target(gg_like_routes_prototype, plot_like_routes_prototype(fav_order), repository = "local", format = "file"),
 
   # Archiving regimes, EXPLORATORY (R/analyse_regimes.R) (C) ------
   tar_target(playlist_membership_file, make_playlist_membership_file(playlists_raw),

@@ -127,7 +127,8 @@ make_fav_order_check <- function(streams_file, playlists_raw, playlists_file = s
              WHEN hi IS NOT NULL AND ts_first > hi THEN 'first_played_after'
              WHEN lo IS NOT NULL AND ts_last < lo THEN 'played_before_only'
              ELSE 'played_before_and_after' END AS play_cat,
-        CASE WHEN location <> 'between' THEN NULL WHEN hi - lo <= 7 * 86400 THEN '1: 7 days or less'
+        CASE WHEN location <> 'between' THEN NULL WHEN hi - lo <= 86400 THEN '0: 1 day or less'
+             WHEN hi - lo <= 7 * 86400 THEN '1: 2-7 days'
              WHEN hi - lo <= 30 * 86400 THEN '2: 8-30 days' WHEN hi - lo <= 180 * 86400 THEN '3: 31-180 days'
              ELSE '4: more than 180 days' END AS bracket_width,
         CASE WHEN location <> 'old_edge' THEN NULL WHEN hi - user_first <= 30 * 86400 THEN '1: 30 days or less'
@@ -236,7 +237,7 @@ plot_fav_order_bracket <- function(fav_order, user_class = "ordered", filename =
     mutate(status = factor(fav_order_status_labels[status], levels = fav_order_status_labels),
            play_cat = factor(pl[play_cat], levels = rev(pl)),
            bracket_width = str_remove(bracket_width, "^\\d: "),
-           bracket_width = factor(bracket_width, levels = c("7 days or less", "8-30 days", "31-180 days", "more than 180 days")))
+           bracket_width = factor(bracket_width, levels = c("1 day or less", "2-7 days", "8-30 days", "31-180 days", "more than 180 days")))
   gg <- ggplot(d, aes(bracket_width, share, fill = play_cat)) +
     geom_col(width = .8, colour = "white", linewidth = .3, show.legend = TRUE) +
     facet_wrap(~status, nrow = 1) +
@@ -251,5 +252,68 @@ plot_fav_order_bracket <- function(fav_order, user_class = "ordered", filename =
           panel.spacing.x = grid::unit(2.5, "lines"), plot.margin = margin(10, 25, 10, 10)) +
     guides(fill = guide_legend(reverse = TRUE, nrow = 2))
   ggsave(filename, gg, width = 11, height = 5, bg = "white")
+  filename
+}
+
+# PROVISIONAL (2026-12-18): first version of the like routes figure, drawn from the outputs of the order check.
+# It will change with the rest of notes/like_routes_plan.md (narrower windows, placebo window, source of the plays).
+# How songs enter the Favourites, in two steps:
+#  1. share of likes clicked while playing, among all favourites from the user's first dated like on;
+#  2. the other likes are split by plays around the like, on those that the neighbouring songs in the list date
+#     within `windows` days (one panel per window; a window missing from the data is not drawn).
+like_routes_labels <- c(first_played_after = "First played later", played_before_and_after = "Played earlier",
+                        played_before_only = "Played earlier", never_played = "Never played")
+summarise_like_routes_prototype <- function(fav_order, user_class = "ordered", windows = c(1, 7)){
+  d <- filter(fav_order, .data$user_class == !!user_class)
+  loc <- filter(d, table == "location")
+  n_click <- sum(loc$n_songs[loc$status == "click"])
+  n_other <- sum(loc$n_songs[loc$status != "click" & loc$location %in% c("between", "new_edge")])
+  p_click <- n_click / (n_click + n_other)
+  # upper bound in days of each width bin ("0: 1 day or less" -> 1, "1: 2-7 days" -> 7, older runs "1: 7 days or less" -> 7)
+  w <- filter(d, table == "play_cat_width", status != "click") %>%
+    mutate(upper = as.numeric(str_match(bracket_width, "(\\d+) days?( or less)?$")[, 2]),
+           upper = if_else(str_detect(bracket_width, "more than"), Inf, upper))
+  windows <- windows[windows %in% w$upper] # only windows that end a width bin of this run
+  purrr::map_dfr(windows, function(x){
+    o <- filter(w, upper <= x) %>% group_by(play_cat) %>% summarize(n = sum(n_songs), .groups = "drop")
+    o <- mutate(o, p = n / sum(n) * (1 - p_click))
+    bind_rows(
+      tibble(route = "click", detail = "all", p = p_click, n = n_click + n_other),
+      filter(o, play_cat == "played_in_bracket") %>% transmute(route = "played_around", detail = "all", p, n),
+      filter(o, play_cat != "played_in_bracket") %>% mutate(detail = like_routes_labels[play_cat]) %>%
+        group_by(detail) %>% summarize(p = sum(p), n = sum(n), .groups = "drop") %>% mutate(route = "not_played_around")) %>%
+      mutate(window_days = x)
+  })
+}
+
+plot_like_routes_prototype <- function(fav_order, user_class = "ordered", windows = c(1, 7),
+                                       filename = "output/like_routes_prototype.png"){
+  set_ggplot_options()
+  routes <- c(click = "Liked\nwhile playing", played_around = "Played around\nthe like", not_played_around = "Not played\naround the like")
+  details <- c("all", "First played later", "Played earlier", "Never played")
+  res <- summarise_like_routes_prototype(fav_order, user_class, windows) %>%
+    mutate(route = factor(routes[route], levels = routes), detail = factor(detail, levels = details),
+           window = if_else(window_days == 1, "Like dated within 1 day", str_glue("Like dated within {window_days} days")),
+           window = forcats::fct_reorder(window, window_days))
+  tot <- res %>% group_by(window, route) %>% summarize(p = sum(p), .groups = "drop")
+  seg <- res %>% filter(detail != "all") %>% arrange(window, detail) %>% group_by(window) %>%
+    mutate(mid = cumsum(p) - p / 2, dark = detail == "First played later") %>% ungroup()
+  gg <- ggplot(res, aes(route, p)) +
+    geom_col(aes(fill = detail), width = .8, colour = "white", linewidth = .8, position = position_stack(reverse = TRUE)) +
+    geom_text(data = tot, aes(label = scales::percent(p, accuracy = 1)), vjust = -.5, size = 4.5) +
+    geom_text(data = seg, aes(y = mid, label = str_glue("{detail} ({scales::percent(p, accuracy = 1)})"), colour = dark),
+              size = 2.6, show.legend = FALSE) +
+    facet_wrap(~window, nrow = 1) +
+    scale_colour_manual(values = c(`TRUE` = "white", `FALSE` = "black")) +
+    scale_fill_manual(values = setNames(c("grey15", "grey35", "grey65", "grey82"), details), guide = "none") +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, .1))) +
+    labs(x = NULL, y = "Share of likes", title = "How songs enter the Favourites",
+         subtitle = "Provisional figure",
+         caption = paste0("Likes of users whose Favourites list follows the order of the likes.\n",
+                          "A like made outside a play is dated by the neighbouring songs in the list;\n",
+                          "\"around the like\" = between these two dates.")) +
+    theme(panel.grid.major.x = element_blank(), panel.grid.minor = element_blank(), plot.caption = element_text(hjust = 0),
+          plot.subtitle = element_text(colour = "grey40"), panel.spacing.x = grid::unit(2, "lines"))
+  ggsave(filename, gg, width = max(8, 5.5 * n_distinct(res$window)), height = 5.5, bg = "white")
   filename
 }
