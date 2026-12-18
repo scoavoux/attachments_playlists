@@ -96,7 +96,6 @@ annotation_compute  <- c(llm = FALSE, baseline = FALSE, bert = FALSE)
 annotation_strategies <- tibble::tribble(
   ~id,                            ~label,                                              ~family,            ~kind,      ~args,
   "large_v9",                     "Mistral Large 4, few-shot (main)",                   "Main strategy",    "llm",      "run_knn.py --model mistralai/mistral-large-4-0 --prompt playlist_annotation/prompts/joint/v9.txt --batch 50 --effort low --artists --knn 10",
-  "gpt51_production",             "GPT-5.1, one prompt per category (first pipeline)", "First pipeline",   "fixed",    "",
   "bert_xlm-roberta-large",       "XLM-RoBERTa large, fine-tuned",                     "Robustness check", "bert",     "--models FacebookAI/xlm-roberta-large",
   "bert_camembertv2-base",        "CamemBERT v2 base, fine-tuned",                     "Robustness check", "bert",     "--models almanach/camembertv2-base",
   "base_both_qwen3-embedding-8b", "Qwen3 embeddings + TF-IDF, logistic",               "Robustness check", "baseline", "both qwen/qwen3-embedding-8b",
