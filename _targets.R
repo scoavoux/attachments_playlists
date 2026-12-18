@@ -162,7 +162,7 @@ unlike_min_clicked          <- 30
 like_main_sample            <- "dated_where_possible"   # or "all_removed", "all_kept" (the two bounds)
 like_routes_windows         <- c("1 day", "7 days")   # widths in the tables (7 days: sensitivity, appendix)
 like_routes_figure_window   <- "1 day"                # width drawn in the figure
-like_routes_around          <- "1 day"
+like_routes_around          <- "1 day"                # decided 2026-12-18; other distances: table grid (appendix)
 like_routes_sample          <- "late"
 # Archiving regimes (R/analyse_regimes.R): EXPLORATORY, thresholds to discuss.
 # Three-way typology (2026-11-19, agreed with the PI): shares of plays from the
