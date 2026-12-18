@@ -35,24 +35,16 @@
 make_fav_order_check <- function(streams_file, playlists_raw, playlists_file = s3_uri(playlists_key),
                                  min_songs = 20, min_anchors = 5, rho_ordered = 0.9, rho_loose = 0.5, n_bins = 20,
                                  user_subset = NULL){
-  fav_ids <- user_playlist_ids(playlists_raw) %>% filter(is_fav) %>% select(hashed_id, pid)
   setup <- function(con){
-    duckdb::duckdb_register(con, "ownfav_r", fav_ids)
-    DBI::dbExecute(con, "CREATE OR REPLACE TEMP MACRO normid(x) AS
-      coalesce(CAST(TRY_CAST(x AS BIGINT) AS VARCHAR), CAST(x AS VARCHAR))")
-    # one row per song of the list (first position if repeated), positions renumbered 1..n_fav
-    DBI::dbExecute(con, sprintf("
+    # one row per song of the list (first position if repeated), positions renumbered 1..n_fav. The list is the
+    # user's largest Favourites playlist; a playlist that is twice in the raw file is read once (R/check_like_sources.R)
+    like_sources_load_playlists(con, playlists_raw, playlists_file)
+    DBI::dbExecute(con, "
       CREATE TEMP TABLE favord AS
-      WITH t AS (
-        SELECT o.hashed_id, o.pid, u.pos, TRY_CAST(u.song_id AS BIGINT) AS song_id
-        FROM read_parquet('%s') p
-        JOIN ownfav_r o ON normid(p.playlist_id) = o.pid AND p.hashed_id = o.hashed_id,
-        LATERAL (SELECT generate_subscripts(p.tracks.list, 1) AS pos, unnest(p.tracks.list).element AS song_id) u),
-      d AS (SELECT hashed_id, pid, song_id, min(pos) AS pos FROM t WHERE song_id IS NOT NULL GROUP BY ALL),
-      best AS (SELECT hashed_id, arg_max(pid, n) AS pid FROM (SELECT hashed_id, pid, count(*) AS n FROM d GROUP BY ALL) GROUP BY hashed_id)
       SELECT uid.uid, d.song_id,
-        row_number() OVER (PARTITION BY uid.uid ORDER BY d.pos) AS pos, count(*) OVER (PARTITION BY uid.uid) AS n_fav
-      FROM d JOIN best USING (hashed_id, pid) JOIN uid USING (hashed_id)", playlists_file))
+        row_number() OVER (PARTITION BY uid.uid ORDER BY d.pos, d.song_id) AS pos, count(*) OVER (PARTITION BY uid.uid) AS n_fav
+      FROM favpl d JOIN favbest USING (hashed_id, pid) JOIN uid USING (hashed_id)")
+    DBI::dbExecute(con, "DROP TABLE favpl_raw; DROP TABLE favpl; DROP TABLE favpl_meta; DROP TABLE favbest;")
   }
   res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, setup = setup, fun = function(con, kept, b){
     DBI::dbExecute(con, "DROP TABLE IF EXISTS sp; DROP TABLE IF EXISTS f; DROP TABLE IF EXISTS usr; DROP TABLE IF EXISTS g; DROP TABLE IF EXISTS gg;")
@@ -63,12 +55,13 @@ make_fav_order_check <- function(streams_file, playlists_raw, playlists_file = s
       FROM s JOIN favord fo ON s.uid = fo.uid AND TRY_CAST(s.song_id AS BIGINT) = fo.song_id")
     DBI::dbExecute(con, "
       CREATE TEMP TABLE f AS
-      SELECT fo.uid, fo.song_id, fo.pos, fo.n_fav, ps.ts_first, ps.ts_last, ps.ts_like,
+      SELECT fo.uid, fo.song_id, fo.pos, fo.n_fav, ps.ts_first, ps.ts_last, ps.ts_like, ps.ts_like_last, ps.n_clk,
         CASE WHEN ps.ts_like IS NOT NULL THEN 'click' WHEN ps.ts_first IS NOT NULL THEN 'played_no_click'
              ELSE 'not_played' END AS status
       FROM favord fo JOIN uf USING (uid)
       LEFT JOIN (SELECT uid, song_id, min(ts) AS ts_first, max(ts) AS ts_last,
-                   min(ts) FILTER (WHERE click_loved = 1) AS ts_like
+                   min(ts) FILTER (WHERE click_loved = 1) AS ts_like,
+                   max(ts) FILTER (WHERE click_loved = 1) AS ts_like_last, count(*) FILTER (WHERE click_loved = 1) AS n_clk
                  FROM sp GROUP BY uid, song_id) ps USING (uid, song_id)")
     DBI::dbExecute(con, sprintf("
       CREATE TEMP TABLE usr AS
@@ -135,6 +128,14 @@ make_fav_order_check <- function(streams_file, playlists_raw, playlists_file = s
              WHEN hi - user_first <= 365 * 86400 THEN '2: 31-365 days' ELSE '3: more than 365 days' END AS old_edge_gap,
         CASE WHEN status = 'click' AND location IN ('between', 'old_edge', 'new_edge')
              THEN ts_like >= coalesce(lo, -1e18) AND ts_like <= coalesce(hi, 1e18) END AS like_in_bracket,
+        -- dating checks (stage 0 of notes/like_routes_plan.md): the two neighbours are in the wrong order for the
+        -- direction of the list; the song has several like clicks (the like date used is the first one)
+        CASE WHEN location <> 'between' OR dir IS NULL THEN NULL WHEN dir = 1 THEN a_prev > a_next ELSE a_prev < a_next END
+          AS neighbours_inverted,
+        CASE WHEN status <> 'click' THEN NULL WHEN n_clk = 1 THEN '1: one click'
+             WHEN ts_like_last - ts_like <= 86400 THEN '2: several clicks within 1 day'
+             WHEN ts_like_last - ts_like <= 30 * 86400 THEN '3: several clicks within 30 days'
+             ELSE '4: several clicks over more than 30 days' END AS click_count,
         CAST(count(*) AS DOUBLE) AS n_songs
       FROM gg GROUP BY ALL")
     bins <- DBI::dbGetQuery(con, "
@@ -169,7 +170,10 @@ fav_order_play_labels <- c(played_in_bracket = "Played around the like", first_p
 #  - play_cat       : songs by user_class x status x location x play_cat; share within user_class x status x location;
 #  - play_cat_width : the same for location = between, by width of the bracket;
 #  - old_edge_gap   : songs of the old edge by time between the user's first play in the data and the first anchor;
-#  - benchmark      : anchors whose own like date falls in the bracket of their neighbours.
+#  - benchmark      : anchors whose own like date falls in the bracket of their neighbours;
+#  - benchmark_width: the same for location = between, by width of the bracket;
+#  - inverted       : songs between two anchors, by whether the two anchors are in the wrong order for the list;
+#  - click_count    : anchors by number of like clicks and time between the first and the last.
 summarise_fav_order <- function(fav_order_check, filename = "output/fav_order_check.csv"){
   u <- fav_order_check$users; loc <- fav_order_check$location; bins <- fav_order_check$bins
   q <- function(x, p) if(length(x)) unname(quantile(x, p, na.rm = TRUE)) else NA_real_
@@ -197,8 +201,15 @@ summarise_fav_order <- function(fav_order_check, filename = "output/fav_order_ch
     cnt(filter(located, location == "old_edge"), user_class, status, old_edge_gap,
         within = c("user_class", "status"), tab = "old_edge_gap"),
     cnt(filter(located, status == "click"), user_class, status, location, like_in_bracket,
-        within = c("user_class", "status", "location"), tab = "benchmark")) %>%
+        within = c("user_class", "status", "location"), tab = "benchmark"),
+    cnt(filter(located, status == "click", location == "between"), user_class, status, bracket_width, like_in_bracket,
+        within = c("user_class", "status", "bracket_width"), tab = "benchmark_width"),
+    cnt(filter(located, location == "between", !is.na(neighbours_inverted)), user_class, status, neighbours_inverted,
+        within = c("user_class", "status"), tab = "inverted"),
+    cnt(filter(loc, status == "click"), user_class, status, click_count,
+        within = c("user_class", "status"), tab = "click_count")) %>%
     select(table, user_class, any_of(c("status", "location", "play_cat", "bracket_width", "old_edge_gap", "like_in_bracket",
+                                       "neighbours_inverted", "click_count",
                                        "rank_bin", "metric", "value", "n_songs", "share", "share_of_status", "share_of_bin")))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)
@@ -258,7 +269,8 @@ plot_fav_order_bracket <- function(fav_order, user_class = "ordered", filename =
 # PROVISIONAL (2026-12-18): first version of the like routes figure, drawn from the outputs of the order check.
 # It will change with the rest of notes/like_routes_plan.md (narrower windows, placebo window, source of the plays).
 # How songs enter the Favourites, in two steps:
-#  1. share of likes clicked while playing, among all favourites from the user's first dated like on;
+#  1. share of likes clicked while playing, among all favourites after the user's first dated like (that like is
+#     left out: it is a click by construction);
 #  2. the other likes are split by plays around the like, on those that the neighbouring songs in the list date
 #     within `windows` days (one panel per window; a window missing from the data is not drawn).
 like_routes_labels <- c(first_played_after = "First played later", played_before_and_after = "Played earlier",
@@ -266,19 +278,22 @@ like_routes_labels <- c(first_played_after = "First played later", played_before
 summarise_like_routes_prototype <- function(fav_order, user_class = "ordered", windows = c(1, 7)){
   d <- filter(fav_order, .data$user_class == !!user_class)
   loc <- filter(d, table == "location")
-  n_click <- sum(loc$n_songs[loc$status == "click"])
-  n_other <- sum(loc$n_songs[loc$status != "click" & loc$location %in% c("between", "new_edge")])
+  stopifnot(user_class %in% c("ordered", "loosely_ordered", "unordered")) # the other classes have no direction
+  after_first <- loc$location %in% c("between", "new_edge")
+  n_click <- sum(loc$n_songs[loc$status == "click" & after_first])
+  n_other <- sum(loc$n_songs[loc$status != "click" & after_first])
   p_click <- n_click / (n_click + n_other)
   # upper bound in days of each width bin ("0: 1 day or less" -> 1, "1: 2-7 days" -> 7, older runs "1: 7 days or less" -> 7)
   w <- filter(d, table == "play_cat_width", status != "click") %>%
     mutate(upper = as.numeric(str_match(bracket_width, "(\\d+) days?( or less)?$")[, 2]),
            upper = if_else(str_detect(bracket_width, "more than"), Inf, upper))
   windows <- windows[windows %in% w$upper] # only windows that end a width bin of this run
+  if(!length(windows)) stop("No requested window ends a bracket width bin of this run")
   purrr::map_dfr(windows, function(x){
     o <- filter(w, upper <= x) %>% group_by(play_cat) %>% summarize(n = sum(n_songs), .groups = "drop")
     o <- mutate(o, p = n / sum(n) * (1 - p_click))
     bind_rows(
-      tibble(route = "click", detail = "all", p = p_click, n = n_click + n_other),
+      tibble(route = "click", detail = "all", p = p_click, n = n_click),
       filter(o, play_cat == "played_in_bracket") %>% transmute(route = "played_around", detail = "all", p, n),
       filter(o, play_cat != "played_in_bracket") %>% mutate(detail = like_routes_labels[play_cat]) %>%
         group_by(detail) %>% summarize(p = sum(p), n = sum(n), .groups = "drop") %>% mutate(route = "not_played_around")) %>%
@@ -305,6 +320,7 @@ plot_like_routes_prototype <- function(fav_order, user_class = "ordered", window
               size = 2.6, show.legend = FALSE) +
     facet_wrap(~window, nrow = 1) +
     scale_colour_manual(values = c(`TRUE` = "white", `FALSE` = "black")) +
+    scale_x_discrete(drop = FALSE) +
     scale_fill_manual(values = setNames(c("grey15", "grey35", "grey65", "grey82"), details), guide = "none") +
     scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, .1))) +
     labs(x = NULL, y = "Share of likes", title = "How songs enter the Favourites",

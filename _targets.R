@@ -558,6 +558,10 @@ list(
   tar_target(fav_order,             summarise_fav_order(fav_order_check), repository = "local"),
   tar_target(gg_fav_order_rank,     plot_fav_order_rank(fav_order), repository = "local", format = "file"),
   tar_target(gg_fav_order_bracket,  plot_fav_order_bracket(fav_order), repository = "local", format = "file"),
+  # Checks before the like routes refactoring (stage 0 of notes/like_routes_plan.md; R/check_like_sources.R)
+  tar_target(check_fav_sources_out,   check_fav_sources(favorites, playlists_raw), repository = "local"),
+  tar_target(check_click_sources_out, check_click_sources(streams_file, favorites, playlists_raw), repository = "local"),
+  tar_target(check_nonlistened_out,   check_nonlistened_plays(streaming_data_files, users, favorites), repository = "local"),
   # Provisional like routes figure (will change with notes/like_routes_plan.md)
   tar_target(gg_like_routes_prototype, plot_like_routes_prototype(fav_order), repository = "local", format = "file"),
 
