@@ -416,29 +416,6 @@ summarise_replays_by_source <- function(like_dynamics, filename = "output/replay
   res
 }
 
-plot_replays_by_source <- function(replays_by_source, variant = "fixed_horizon_12m",
-                                   filename = "output/replays_by_source.png"){
-  set_ggplot_options()
-  seg <- c(never_liked_play1 = "Never liked:\nfirst play", never_liked_replays = "Never liked:\nreplays",
-           before_like = "Liked later:\nbefore the like", at_like = "Liked:\nplay of the like",
-           after_like_first_sight = "Liked at 1st play:\nafter the like", after_like_later = "Liked later:\nafter the like")
-  v <- variant
-  d <- replays_by_source %>% filter(variant == v, segment %in% names(seg)) %>%
-    mutate(segment = factor(seg[segment], levels = seg),
-           source = factor(stream_source_labels[source], levels = rev(stream_source_labels)))
-  gg <- ggplot(d, aes(segment, share, fill = source)) +
-    geom_col() +
-    scale_y_continuous(labels = scales::percent) +
-    coord_flip() +
-    scale_fill_manual(values = source_colours) +
-    labs(x = "", y = "Share of plays", fill = "Source of the play",
-         caption = like_sample_caption(v)) +
-    theme(plot.caption = element_text(hjust = 0)) +
-    guides(fill = guide_legend(reverse = TRUE))
-  ggsave(filename, gg, width = 10, height = 5)
-  filename
-}
-
 # Misc numbers for A and B ------
 misc_like_dynamics <- function(like_hazard, never_liked_survival, first_play_like_rates, replays_by_source,
                                context_mapping, main_variant = "fixed_horizon_12m"){

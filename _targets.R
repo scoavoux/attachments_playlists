@@ -321,8 +321,6 @@ list(
   #            repository = "local", format = "file"),
   # tar_target(gg_ltfsight_dev,      plot_like_at_first_sight(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon, .what = "by_device"),
   #            repository = "local", format = "file"),
-  tar_target(gg_replay_aft_loved,  plot_replay_after_loved(favorites_replayed_file, get_window_end(streams_overview), censoring_main_horizon),
-             repository = "local", format = "file"),
   # Observation window (global end = export date) and plays by context
   tar_target(streams_overview,     make_streams_overview(streams_file)),
   # Right-censoring sensitivity: main estimate + variants (also writes
@@ -334,13 +332,6 @@ list(
   # Context of plays before/after the like ("the song leaves the algorithm")
   tar_target(context_around_like,  make_context_around_like(streams_file)),
   tar_target(gg_context_around_like, plot_context_around_like(context_around_like),
-             repository = "local", format = "file"),
-  # Single-panel versions for the deck: pooled, and later likes only
-  tar_target(gg_context_around_like_pooled, plot_context_around_like_single(context_around_like,
-               filename = "output/context_around_like_pooled.png"),
-             repository = "local", format = "file"),
-  tar_target(gg_context_around_like_later, plot_context_around_like_single(context_around_like, .like_type = "later",
-               filename = "output/context_around_like_later.png"),
              repository = "local", format = "file"),
   
   
@@ -543,8 +534,6 @@ list(
                                     repository = "local", format = "file"),
   tar_target(first_play_like_rates, summarise_first_play_like_rates(like_dynamics), repository = "local"),
   tar_target(replays_by_source,     summarise_replays_by_source(like_dynamics), repository = "local"),
-  tar_target(gg_replays_by_source,  plot_replays_by_source(replays_by_source, censoring_main_variant),
-                                    repository = "local", format = "file"),
   tar_target(like_dynamics_numbers, misc_like_dynamics(like_hazard, never_liked_survival, first_play_like_rates,
                                                        replays_by_source, context_mapping,
                                                        main_variant = censoring_main_variant), repository = "local"),

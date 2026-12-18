@@ -271,38 +271,6 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
   return(filename)
 }
 
-# Same censoring: songs first played before E - H; liked = liked within H; plays within H of the first play.
-plot_replay_after_loved <- function(favorites_replayed_file, window_end, horizon_months = 12){
-  set_ggplot_options()
-  H <- horizon_seconds(horizon_months)[[1]]
-  d <- fr_query(favorites_replayed_file, sprintf("
-    SELECT context_at_discovery,
-      CASE WHEN nlisten_at_clicked_love IS NULL OR ts_clicked_love > ts_first_play + %2$.0f THEN 'Never'
-           WHEN nlisten_at_clicked_love = 1 THEN 'At first sight'
-           ELSE 'Later' END AS liked,
-      least(nlisten_%3$sm_after_discovery, 500) AS nlisten_after_discovery,
-      count(*) AS n
-    FROM fr
-    WHERE context_at_discovery IN ('edito', 'organic', 'reco_algo') AND ts_first_play <= %1$.0f
-    GROUP BY ALL", as.numeric(window_end) - H, H, horizon_months)) %>% 
-    mutate(n = as.numeric(n),
-           liked = factor(liked, levels = c("Never", "At first sight", "Later")),
-           context_at_discovery2 = recode_device(context_at_discovery)) %>% 
-    group_by(context_at_discovery2, liked) %>% 
-    mutate(f = n/sum(n))
-  gg <- d %>% 
-    filter(nlisten_after_discovery < 30) %>% 
-    ggplot(aes(nlisten_after_discovery, f)) +
-      geom_col() +
-      facet_grid(liked ~ context_at_discovery2, scale="free_y", switch = "y") +
-      labs(x = sprintf("Plays within %d months of the first play", horizon_months), y = "Liked...") +
-      theme()
-  
-  filename <- str_glue("output/replay_after_loved.png")
-  ggsave(filename, gg)
-  return(filename)
-}
-
 # Observation window and context of plays ------
 # Overview of the stream extract: window start/end (epoch seconds and
 # dates), number of plays and users, share of plays by context_4. The window
@@ -466,7 +434,8 @@ plot_context_around_like <- function(context_around_like, filename = "output/con
     facet_wrap(~like_type) +
     scale_y_continuous(labels = scales::percent) +
     labs(x = "Play rank relative to the like (0 = play at which the song is liked)",
-         y = "Share of plays", colour = "Context of play")
+         y = "Share of plays", colour = "Context of play") +
+    theme(legend.position = "bottom")
   ggsave(filename, gg, width = 9, height = 4.5)
   filename
 }
