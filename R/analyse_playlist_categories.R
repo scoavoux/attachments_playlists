@@ -45,21 +45,29 @@ plot_pl_annotations <- function(users_playlists){
     group_by(hashed_id) %>% 
     mutate(f = value/sum(value)) %>% 
     group_by(name, cat) %>% 
-    summarize(m = mean(f, na.rm=TRUE), .groups = "drop") %>% 
+    # m: every user counts the same; global: every label counts the same
+    # (all users pooled, so users with many playlists weigh more)
+    summarize(m = mean(f, na.rm=TRUE), 
+              global = sum(value, na.rm=TRUE), .groups = "drop") %>% 
+    mutate(global = global / sum(global)) %>% 
     # Same ordering as plot_type_prevalence(): families Music, User, Context;
-    # within a family, largest bar on top
+    # within a family, largest bar on top (per-user share)
     mutate(cat = factor(cat, levels = c("Music-centered", "User-centered", "Context-centered"))) %>% 
     arrange(cat, m) %>% 
-    mutate(name = fct_inorder(as.character(name)))
-  gg <- d %>%  ggplot(aes(m, name, fill = cat)) +
+    mutate(name = fct_inorder(as.character(name))) %>% 
+    pivot_longer(c(m, global), names_to = "panel", values_to = "share") %>% 
+    mutate(panel = factor(panel, levels = c("m", "global"),
+                          labels = c("Average per-user share", "Global share (all users pooled)")))
+  gg <- d %>%  ggplot(aes(share, name, fill = cat)) +
      geom_col() +
-     facet_wrap(~cat, nrow=3, scales = "free_y") +
-     labs(x = "Average per-user share of labels", y="") +
+     facet_grid(cat ~ panel, scales = "free_y", space = "free_y") +
+     scale_x_continuous(labels = scales::percent) +
+     labs(x = "Share of labels", y="") +
      scale_fill_manual(values = family_colours) +
      theme(legend.position = "none")
   
   filename <- str_glue("output/playlist_annotations_desc.png")
-  ggsave(filename, gg)
+  ggsave(filename, gg, width = 9, height = 6)
   return(filename)
 }
 
