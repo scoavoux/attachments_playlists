@@ -118,7 +118,10 @@ misc_played_types <- function(played_type_shares){
   out <- bind_rows(
     played_type_shares |> pivot_longer(c(share_dsl, lo, hi, share_pred), names_to = "m") |>
       transmute(name = str_glue("played_share_{source}_{slugify(outcome)}_{m}"), value,
-                description = str_glue("Share of plays from playlists, {source_label}, {outcome}: {c(share_dsl = 'DSL-corrected', lo = 'DSL 95% interval, low', hi = 'DSL 95% interval, high', share_pred = 'production labels, uncorrected')[m]}")),
+                description = str_glue("Share of plays from playlists, {source_label}, {outcome}: {c(share_dsl = 'DSL-corrected', lo = 'DSL 95% interval, low', hi = 'DSL 95% interval, high', share_pred = 'production labels, uncorrected')[m]}{ifelse(m != 'share_pred' & weight_corrected < 1, sprintf(' [ONLY %.0f%% of the plays are in strata with hand codes: the rest is NOT corrected, no interval]', 100 * weight_corrected), '')}")),
+    played_type_shares |> distinct(source, weight_corrected) |>
+      transmute(name = str_glue("played_cov_{source}_weight_corrected"), value = weight_corrected,
+                description = str_glue("Plays from playlists, {source}: share of the typed plays in strata with hand codes (1 = fully DSL-corrected)")),
     cov |> pivot_longer(c(plays_total, plays_typed, n_playlists_typed, share_typed), names_to = "m") |>
       filter(!is.na(value)) |>
       transmute(name = str_glue("played_cov_{source}_{m}"), value, description = str_glue("Plays from playlists, {source}: {m}")),

@@ -158,12 +158,15 @@ dsl_shares <- function(strata, cats = type_order, level = 0.95){
                                                    s$gold$w, s$gold$pi, f(mat(s$gold, "an_")), f(mat(s$gold, "gold_")))) |>
       bind_rows()
     W <- sum(t$weight)
+    # weight_corrected: share of the weight in strata that have hand codes (1 = fully corrected; under 1 the estimate
+    # mixes corrected and uncorrected strata and has no standard error; 0 = production labels only)
     tibble(outcome = name, share_pred = sum(t$total_pred) / W, share_dsl = (sum(t$total_pred) + sum(t$correction)) / W,
-           se = sqrt(sum(t$var)) / W, n_gold = sum(t$n_gold), n_pop = sum(t$n_pop))
+           se = sqrt(sum(t$var)) / W, n_gold = sum(t$n_gold), n_pop = sum(t$n_pop),
+           weight_corrected = sum(t$weight[t$n_gold > 0]) / W)
   }) |> bind_rows() |>
     mutate(lo = share_dsl - q * se, hi = share_dsl + q * se,
            family = unname(fam_map[outcome])) |>
-    select(outcome, family, share_pred, share_dsl, se, lo, hi, n_gold, n_pop)
+    select(outcome, family, share_pred, share_dsl, se, lo, hi, n_gold, n_pop, weight_corrected)
 }
 
 # Gold rows of one stratum matched to the population: the production label and w of each drawn playlist. pop: one
@@ -180,6 +183,15 @@ dsl_gold_in_pop <- function(dsl_gold, pop, sheets, pi = NULL){
     # drawn playlists that are not in the frame's file were outside the frame's population (no usable title or
     # label there): they are outside this subpopulation too, and are dropped as in the frame's own estimate
     n0 <- nrow(g)
+    # the frame's file must know every sheet that has hand codes, with the number of coded playlists it was solved
+    # for: else it is older than the codes (the frame's sample has to run again up to dsl_frame_pi_file)
+    for(sh in unique(g$sheet)){
+      fs <- filter(pi, sheet == sh)
+      if(!nrow(fs)) stop("the frame's inclusion probabilities have no row for sheet ", sh, ", which has hand codes: run the frame's sample again up to dsl_frame_pi_file")
+      if("n_gold_sheet" %in% names(fs) && fs$n_gold_sheet[1] != n_distinct(g$playlist_id[g$sheet == sh]))
+        stop("the frame's inclusion probabilities were computed for ", fs$n_gold_sheet[1], " coded playlists of sheet ", sh,
+             " and there are ", n_distinct(g$playlist_id[g$sheet == sh]), " now: run the frame's sample again up to dsl_frame_pi_file")
+    }
     g <- g |> select(-pi) |> inner_join(pi |> filter(sheet %in% sheets) |> distinct(sheet, playlist_id, pi),
                                           by = c("sheet", "playlist_id"), relationship = "many-to-one")
     n_noframe <- n0 - nrow(g)
@@ -189,13 +201,15 @@ dsl_gold_in_pop <- function(dsl_gold, pop, sheets, pi = NULL){
     m <- left_join(g, popj, by = "playlist_id", relationship = "many-to-one")
     out <- is.na(m$w)
     m$w[out] <- 0
-    for(k in grep("^an_", names(popj), value = TRUE)) m[[k]][out] <- 0L
+    # outside the domain: contribution exactly 0, whatever the hand code (a contested code, NA, must not make the
+    # unit "not coded" and scale the correction up)
+    for(k in grep("^(an|gold)_", names(m), value = TRUE)) m[[k]][out] <- 0L
     attr(m, "n_dropped") <- n_noframe; attr(m, "n_outside") <- sum(out); attr(m, "pi_source") <- "frame"
     return(m)
   }
   if(nrow(g) && any(!is.na(g$pi))) stop("some drawn playlists have a stored inclusion probability and others not")
   m <- inner_join(select(g, -pi), popj, by = "playlist_id", relationship = "many-to-one")
-  attr(m, "n_dropped") <- nrow(g) - nrow(m); attr(m, "n_outside") <- 0L; attr(m, "pi_source") <- "population"
+  attr(m, "n_dropped") <- n_noframe + nrow(g) - nrow(m); attr(m, "n_outside") <- 0L; attr(m, "pi_source") <- "population"
   m
 }
 
@@ -231,10 +245,12 @@ write_dsl_frame_pi <- function(played_playlists, production_input_file, producti
       pi <- dsl_inclusion(pops[[src]]$d, nrow(g))
       g$pi <- pi[match(g$playlist_id, pops[[src]]$playlist_id)]
     } else g <- filter(g, w > 0)
-    g |> transmute(sheet, playlist_id, pi, frame = sample, pi_source = attr(g, "pi_source"))
+    # n_gold_sheet: coded playlists of the sheet in the hand codes when this was written (checked by the reader)
+    ng <- dsl_gold |> filter(sheet %in% sheets[[src]]) |> group_by(sheet) |> summarise(n_gold_sheet = n_distinct(playlist_id))
+    g |> transmute(sheet, playlist_id, pi, frame = sample, pi_source = attr(g, "pi_source")) |> left_join(ng, by = "sheet")
   }) |> bind_rows()
   if(is.null(out) || !nrow(out)) out <- tibble(sheet = character(), playlist_id = character(), pi = numeric(),
-                                               frame = character(), pi_source = character())
+                                               frame = character(), pi_source = character(), n_gold_sheet = integer())
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
   write_csv(out, dest)
   initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
@@ -247,7 +263,8 @@ read_dsl_frame_pi <- function(frame_sample, dest = temp_path("dsl_frame_pi_paren
   key <- paste0(annotation_s3_folder, "/dsl_frame_pi/dsl_frame_pi_", frame_sample, ".csv")
   if(!s3_exists(key)) stop("no inclusion probabilities of the frame on S3 (", key, "): run the '", frame_sample,
                            "' sample up to dsl_frame_pi_file first")
-  d <- read_csv(fetch_s3_file(key, dest), col_types = "ccdcc")
+  d <- read_csv(fetch_s3_file(key, dest), col_types = cols(sheet = "c", playlist_id = "c", pi = "d", frame = "c",
+                                                           pi_source = "c", n_gold_sheet = "i"))
   attr(d, "etag") <- list_s3_objects(key)$ETag[1]
   d
 }

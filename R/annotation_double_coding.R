@@ -78,7 +78,12 @@ compute_double_coding_agreement <- function(key_file, final_files, coder = "code
                                             dest = "data/annotation/inputs/validation_filled", n_boot = 1000, seed = 1, kappa_min = 0.6){
   if(!s3_exists(filled_key)) { message("double coding: no filled sheet of ", coder, " on S3 yet"); return(NULL) }
   f <- fetch_s3_file(filled_key, file.path(dest, basename(filled_key)))
-  c2 <- read_validation_sheet(f, batches = batches, blank_to_zero = TRUE) |>
+  c2 <- read_validation_sheet(f, batches = batches, blank_to_zero = TRUE)
+  # a batch without a single code is a batch not started (a blank cell means 0 only in a batch that was coded)
+  started <- c2 |> group_by(batch) |> summarise(any1 = sum(across(all_of(annotation_categories))) > 0) |> filter(any1) |> pull(batch)
+  if(length(setdiff(unique(c2$batch), started)))
+    message("double coding: batches without any code left out: ", paste(setdiff(unique(c2$batch), started), collapse = ", "))
+  c2 <- c2 |> filter(batch %in% started) |>
     transmute(sheet_row_ids = sample_ids, across(all_of(annotation_categories), ~ as.integer(.x %in% c("1", "1.0")), .names = "c2_{.col}"))
   c1 <- purrr::map_dfr(final_files, function(g) read_csv(g, col_types = cols(.default = "c")) |>
                          mutate(sheet = sub("^validation_(.*)_coder1_final\\.csv$", "\\1", basename(g)))) |>
@@ -112,7 +117,7 @@ compute_double_coding_agreement <- function(key_file, final_files, coder = "code
 
 # For misc_numbers: dc_<category>_<measure> (+ _lo, _hi for kappa)
 misc_double_coding <- function(agreement){
-  if(is.null(agreement)) return(NULL)
+  if(!NROW(agreement)) return(NULL)
   a <- agreement |> mutate(cat = tolower(category))
   bind_rows(
     a |> transmute(name = paste0("dc_", cat, "_", measure), value,

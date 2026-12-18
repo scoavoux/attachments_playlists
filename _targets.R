@@ -108,6 +108,10 @@ annotation_validation_sizes <- c(personal = 1000, friends = 250, editorial = 200
 annotation_validation_seed  <- 20261206
 annotation_validation_sheets_r2 <- c("personal_ctl", "friends_ctl", "editorial")   # round-2 sheets
 annotation_validation_sheets_r3 <- "friends_resp"                                  # round-3 sheet (respondents' friends)
+# The round-3 sample is drawn once and frozen. Set to TRUE only when the respondents' input is complete: titles of
+# the playlists they played from fetched (scripts/list_missing_played_playlists.R respondents, then the API fetch)
+# and the input rebuilt. Until then nothing is drawn and the friends' stratum of the respondents is not corrected.
+annotation_draw_round3 <- FALSE
 # Validation sheets used to correct this sample's shares (R/annotation_dsl.R), and, for a sample that is a
 # subpopulation of another one, the sample whose plays were the frame of the draws proportional to plays
 dsl_sheets       <- dsl_sheets_by_sample[[sample_name]]
@@ -483,7 +487,8 @@ list(
                                     format = "file", repository = "local"),
   # Round 3 (2026-12-18): friends' playlists of the respondents (sheet friends_resp), drawn once by the "respondents"
   # project from its input; the other projects fetch it (nothing while it is not drawn)
-  tar_target(annotation_validation_sample_round3, draw_annotation_validation_round3(annotation_production_input, sample_name),
+  tar_target(annotation_validation_sample_round3, draw_annotation_validation_round3(annotation_production_input, sample_name,
+                                                                                                     draw = annotation_draw_round3),
                                     format = "file", repository = "local", cue = tar_cue("always")),
   tar_target(annotation_validation_sheets_round3, if(length(annotation_validation_sample_round3))
                                       write_annotation_validation_sheets(annotation_validation_sample_round3) else character(0),
@@ -498,8 +503,8 @@ list(
                                     format = "file", repository = "local"),
   tar_target(annotation_double_coding_agreement, compute_double_coding_agreement(
                                       annotation_double_coding_files[grepl("\\.csv$", annotation_double_coding_files)],
-                                      annotation_validation_final),
-                                    cue = tar_cue("always")),
+                                      annotation_validation_final, sheets = unique(unlist(dsl_sheets))),
+                                    format = "rds", cue = tar_cue("always")),
   tar_target(annotation_validation_eval_files, purrr::map_chr(seq_along(annotation_validation_final), function(i){
                                       sh <- sub("^validation_(.*)_coder1_final\\.csv$", "\\1", basename(annotation_validation_final[i]))   # names are lost when a file target is reloaded
                                       write_validation_eval_set(annotation_validation_final[i], annotation_validation_tracks,
@@ -597,8 +602,9 @@ list(
   # Share of plays by playlist type: own, friends' and editorial playlists, DSL-corrected (R/analyse_played_types.R)
   # Inclusion probabilities of the samples proportional to plays in this sample's plays, written to S3 for the samples
   # that are subpopulations of it; a subpopulation sample (dsl_frame_sample) reads its frame's file at every run
-  tar_target(dsl_frame_pi_file,     write_dsl_frame_pi(played_playlists, annotation_production_input, annotation_production_labels,
-                                                       dsl_gold, dsl_sheets, sample_name),
+  tar_target(dsl_frame_pi_file,     if(is.na(dsl_frame_sample))
+                                      write_dsl_frame_pi(played_playlists, annotation_production_input, annotation_production_labels,
+                                                         dsl_gold, dsl_sheets, sample_name) else character(0),
                                     format = "file", repository = "local"),
   tar_target(dsl_frame_pi,          if(is.na(dsl_frame_sample)) NULL else read_dsl_frame_pi(dsl_frame_sample),
                                     format = "rds", repository = "local", cue = tar_cue("always")),
@@ -766,7 +772,7 @@ list(
                                     repository = "local"),
   # types of own playlists by declared number of users (samples with sharers and non-sharers: "respondents"; NULL elsewhere)
   tar_target(sharing_types,         if(use_survey) analyse_sharing_types(playlists, users, user_groups, survey) else NULL,
-                                    repository = "local"),
+                                    format = "rds", repository = "local"),
   # this sample's numbers and manifest on S3, then the samples side by side (reads S3 at every run)
   tar_target(misc_numbers_published, publish_misc_numbers(misc_numbers, sample_name, analysis_params, nrow(users)),
                                     format = "file", repository = "local"),

@@ -35,10 +35,13 @@ headline_groups <- function(users, user_groups){
 
 # Strata that exist in every sample: paying offer, and terciles of the number of plays (cut points computed on
 # THIS sample's users with at least one play; the cut points are returned as numbers so that they can be compared).
-headline_strata <- function(users, user_regimes){
+# LIMIT: the cut points are each sample's own, so low / mid / high are not the same ranges of plays in two samples;
+# only the paying-offer strata are strictly the same. Fixed cut points (plays_cuts, e.g. those of the control group
+# once it has run) make them comparable. Users without any play are in no plays stratum.
+headline_strata <- function(users, user_regimes, plays_cuts = NULL){
   np <- user_regimes %>% filter(period == "all") %>% select(hashed_id, n_plays)
   u <- users %>% select(hashed_id, pay_offer) %>% left_join(np, by = "hashed_id")
-  cuts <- unname(quantile(u$n_plays[!is.na(u$n_plays) & u$n_plays > 0], c(1/3, 2/3)))
+  cuts <- if(!is.null(plays_cuts)) plays_cuts else unname(quantile(u$n_plays[!is.na(u$n_plays) & u$n_plays > 0], c(1/3, 2/3)))
   list(groups = list(pay_offer_yes = u$hashed_id[u$pay_offer %in% TRUE], pay_offer_no = u$hashed_id[!u$pay_offer %in% TRUE],
                      plays_low = u$hashed_id[!is.na(u$n_plays) & u$n_plays <= cuts[1]],
                      plays_mid = u$hashed_id[!is.na(u$n_plays) & u$n_plays > cuts[1] & u$n_plays <= cuts[2]],
@@ -109,7 +112,9 @@ headline_stats_one <- function(ids, users, user_regimes, liked_users, uid_map, p
       add(paste0("type_share_users_", prev$category[i]), prev$v[i],
           sprintf("Share of playlist makers with at least one playlist of type %s (production labels, not corrected)", prev$category[i]))
     # share of playlists: DSL-corrected where this group has hand-coded playlists, else production labels only
-    dsl <- tryCatch(suppressMessages(suppressWarnings(dsl_playlist_shares(pl, dsl_gold, sheets = sheets_own))), error = function(e) NULL)
+    dsl <- suppressMessages(withCallingHandlers(dsl_playlist_shares(pl, dsl_gold, sheets = sheets_own),
+             warning = function(w) if(grepl("no hand-coded playlist", conditionMessage(w))) invokeRestart("muffleWarning")))
+    if(dsl$n_gold[1] == 0) dsl <- NULL   # no hand-coded playlist in this group: production labels only, no _dsl number
     sp <- long %>% distinct(pid, category, .keep_all = TRUE) %>% group_by(category) %>% summarize(v = mean(value == 1), .groups = "drop")
     for(i in seq_len(nrow(sp)))
       add(paste0("type_share_playlists_", sp$category[i], "_pred"), sp$v[i],
@@ -144,7 +149,8 @@ headline_stats_one <- function(ids, users, user_regimes, liked_users, uid_map, p
 # Returns tibble(group, stat, value, description, kind = "group" | "stratum").
 summarise_headline_by_group <- function(users, user_groups, user_regimes, liked_listening, streams_file, playlists,
                                         users_playlists, favourite_songs, played_playlists, dsl_gold, sheets_own,
-                                        regime_params, min_plays_liked = 100, filename = out_path("headline_by_group.csv")){
+                                        regime_params, min_plays_liked = 100, plays_cuts = NULL,
+                                        filename = out_path("headline_by_group.csv")){
   con <- duck_connect(); on.exit(DBI::dbDisconnect(con, shutdown = TRUE)); set_s3_options(con)
   uid_map <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("SELECT hashed_id, CAST(uid AS INTEGER) AS uid FROM %s",
                                                             streams_users_sql(streams_file))))
@@ -152,7 +158,7 @@ summarise_headline_by_group <- function(users, user_groups, user_regimes, liked_
   liked_users <- liked_listening$users %>% filter(variant == "all_plays", dim == "all", level == "all")
   if(anyDuplicated(liked_users$uid)) stop("liked_listening has several rows per user for all plays")
   groups <- headline_groups(users, user_groups)
-  strata <- headline_strata(users, user_regimes)
+  strata <- headline_strata(users, user_regimes, plays_cuts)
   one <- function(ids) headline_stats_one(ids, users, user_regimes, liked_users, uid_map, playlists, users_playlists,
                                           favourite_songs, played_playlists$own, dsl_gold, sheets_own, regime_params, min_plays_liked)
   res <- bind_rows(
@@ -162,10 +168,10 @@ summarise_headline_by_group <- function(users, user_groups, user_regimes, liked_
            description = c("Number of plays: first tercile cut point of this sample (users with plays)",
                            "Number of plays: second tercile cut point of this sample (users with plays)"))) %>%
     select(group, kind, stat, value, description)
-  # the groups of declared sharing must partition the users who answered
+  # single user must be the answer "1" (single_user_values of the sample's parameters), and nothing else
   n <- function(g) res$value[res$group == g & res$stat == "n_users"]
-  if("single_user" %in% names(groups) && n("single_user") + n("several_users") != sum(!is.na(user_groups$account_users[user_groups$hashed_id %in% users$hashed_id])))
-    stop("single and several users do not add up to the users with an answer")
+  if("single_user" %in% names(groups) && n("single_user") != n("users_1"))
+    stop("the single users are not the users who answered 1")
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)
   res
@@ -218,7 +224,7 @@ compare_samples <- function(published_files, this_sample, samples = sample_names
                                    n_numbers = .x$manifest$n_numbers, params_hash = .x$manifest$params_hash)) %>% bind_rows()
   if(!this_sample %in% man$sample) stop("this sample's numbers are not on S3: publish_misc_numbers() must run first")
   ref <- man[man$sample == this_sample, ]
-  man$same_commit <- man$git_sha == ref$git_sha & !man$git_dirty & !ref$git_dirty
+  man$same_commit <- nzchar(man$git_sha) & man$git_sha == ref$git_sha & !man$git_dirty & !ref$git_dirty
   man$same_analysis_params <- man$params_hash == ref$params_hash
   if(length(missing)) warning("sample comparison: no published numbers for ", paste(missing, collapse = ", "))
   if(any(!man$same_commit)) warning("sample comparison: built by another commit (or uncommitted code): ",
@@ -249,10 +255,14 @@ compare_samples <- function(published_files, this_sample, samples = sample_names
 #              each type (production labels, NOT corrected: a comparison between groups, the same classifier for all),
 #              by declared number of users (1 / 2 / 3 / more than 3) and single against several;
 #   models     per type, logistic regression of "has at least one playlist of the type" on the declared number of
-#              users (reference: 1), in three nested specifications:
-#                m1  + log(number of labelled playlists)   (more playlists, more chances of each type)
+#              users (reference: 1), in four nested specifications, ALL fitted on the same makers (those with
+#              every variable of m3):
+#                m0  nothing else: the total association, as in by_users
+#                m1  + log(number of labelled playlists)   (more playlists, more chances of each type; but several
+#                    users may also MAKE more playlists: m1 then takes out a part of what sharing does, so m0 and
+#                    m1 are to be read together)
 #                m2  + paying offer, age, household size
-#                m3  + children in the household
+#                m3  + children in the household, and an indicator for the question left blank
 #              odds ratios with 95% Wald intervals; the average difference in probability against 1 user
 #              (ame: mean predicted probability with everyone set to the level, minus the same with everyone at 1).
 #   household  number of makers by declared users x household size (the question may be misread by members of a
@@ -261,6 +271,10 @@ compare_samples <- function(published_files, this_sample, samples = sample_names
 # answered: counted as no child, with an indicator), E_birth_year (age in 2023).
 sharing_survey_vars <- function(survey){
   kids <- as.character(survey$E_nKids_household)
+  bad <- function(v, ok) setdiff(unique(v[!is.na(v) & v != ""]), ok)
+  if(length(b <- bad(as.character(survey$E_nPeople_household), c("1", "2", "3", "4", "5 et +"))))
+    stop("unexpected values of E_nPeople_household: ", paste(b, collapse = ", "))
+  if(length(b <- bad(kids, c("0", "1", "2", "3", "4 et +")))) stop("unexpected values of E_nKids_household: ", paste(b, collapse = ", "))
   tibble(hashed_id = survey$hashed_id,
          household = factor(as.character(survey$E_nPeople_household), levels = c("1", "2", "3", "4", "5 et +"),
                             labels = c("1", "2", "3", "4", "5+")),
@@ -288,10 +302,17 @@ analyse_sharing_types <- function(playlists, users, user_groups, survey, filenam
               share_playlists = sum(n_type) / sum(n_pl), .groups = "drop") %>%
     mutate(group = as.character(group), se_makers = sqrt(share_makers_with * (1 - share_makers_with) / n_makers))
   by_users <- bind_rows(desc("users_f") %>% mutate(group = paste0("users_", gsub(" ", "_", group))), desc("sharing"))
+  makers <- u %>% distinct(hashed_id, users_f, household)
+  household <- makers %>% count(users = users_f, household, name = "n_makers")
 
-  specs <- list(m1 = "has ~ users_f + log(n_pl)",
+  specs <- list(m0 = "has ~ users_f",
+                m1 = "has ~ users_f + log(n_pl)",
                 m2 = "has ~ users_f + log(n_pl) + pay_offer + age + household",
-                m3 = "has ~ users_f + log(n_pl) + pay_offer + age + household + kids")
+                m3 = "has ~ users_f + log(n_pl) + pay_offer + age + household + kids + kids_missing")
+  n_before <- n_distinct(u$hashed_id)
+  u <- u[complete.cases(u[, all.vars(as.formula(specs$m3))]), ]
+  message(sprintf("sharing analysis: %d of the %d playlist makers with an answer have every variable of the models",
+                  n_distinct(u$hashed_id), n_before))
   fit <- function(d, f){
     d <- d[complete.cases(d[, all.vars(as.formula(f))]), ]
     m <- tryCatch(suppressWarnings(glm(as.formula(f), data = d, family = binomial())), error = function(e) NULL)
@@ -308,9 +329,7 @@ analyse_sharing_types <- function(playlists, users, user_groups, survey, filenam
   models <- purrr::map_dfr(split(u, u$category), function(d)
     purrr::imap_dfr(specs, function(f, s){ r <- fit(d, f); if(is.null(r)) NULL else mutate(r, category = d$category[1], spec = s) })) %>%
     select(category, spec, term, everything())
-  makers <- u %>% distinct(hashed_id, users_f, household)
-  household <- makers %>% count(users = users_f, household, name = "n_makers")
-  res <- list(by_users = by_users, models = models, household = household, n_makers = nrow(makers))
+  res <- list(by_users = by_users, models = models, household = household, n_makers = nrow(makers), n_makers_with_answer = n_before)
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(by_users, filename)
   write_csv(models, sub("\\.csv$", "_models.csv", filename))
@@ -320,7 +339,7 @@ analyse_sharing_types <- function(playlists, users, user_groups, survey, filenam
 
 # For misc_numbers: sharing_<group>_<type>_share_makers / _share_playlists; sharing_<spec>_<type>_<term>_or (+ lo, hi, ame)
 misc_sharing_types <- function(sharing_types){
-  if(is.null(sharing_types)) return(NULL)
+  if(is.null(sharing_types) || is.data.frame(sharing_types)) return(NULL)
   b <- sharing_types$by_users; m <- sharing_types$models
   bind_rows(
     b %>% transmute(name = paste0("sharing_", group, "_", category, "_share_makers"), value = share_makers_with,

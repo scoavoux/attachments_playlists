@@ -84,8 +84,9 @@ playlist_file_titles <- function(ids){
 # frame_playlists_raw (a sample that is a subpopulation of another one, e.g. non-sharers among respondents): the
 # playlists of ALL the users of the frame sample. Their own playlists are "personal" in the frame's input, where the
 # validation samples were drawn, so they must not become "friends" here when a user of this sample plays the
-# playlist of a frame user who is outside it (a sharer): such plays are left out, as the plays by other members of
-# a member's own playlist are in every sample (counted in the message below and in plays_other_of_own).
+# playlist of a frame user who is outside it (a sharer): such playlists are left out of the input (counted in the
+# message below), so their plays are plays from untyped playlists in the shares of plays by type (they lower the
+# coverage share_typed of "others", they are in no stratum).
 build_annotation_input <- function(playlists_raw, played_playlists, played_titles_file, editorial_raw_file,
                                    automatic_favourites_file, dest = "data/annotation/control/annotation_input.csv",
                                    frame_playlists_raw = NULL){
@@ -141,6 +142,7 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
                                               key = paste0(annotation_s3_folder, "/inputs/validation_sample_round2.csv"),
                                               dest = "data/annotation/validation/validation_sample_round2.csv"){
   if(s3_exists(key)) return(fetch_s3_file(key, dest))
+  if(!grepl("_control\\.csv$", input_file)) stop("the round-2 validation sample is not on S3 and can only be drawn again from the control group's input")
   inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d"))
   set.seed(seed)
   pers <- filter(inp, stratum == "personal"); fr <- filter(inp, stratum == "friends")
@@ -158,10 +160,15 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
   ed <- ed |> left_join(playlist_top5_artists(ed$playlist_id, played_titles_file), by = "playlist_id")
   smp <- bind_rows(new, ed) |>
     mutate(sheet = case_when(stratum == "personal" ~ "personal_ctl", stratum == "friends" ~ "friends_ctl", TRUE ~ "editorial")) |>
-    select(sample_id, part, sheet, stratum, playlist_id, title, artists, n_plays, draw, frame_n, frame_plays)
+    select(sample_id, part, sheet, stratum, playlist_id, title, artists, n_plays, pi, draw, frame_n, frame_plays)
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  # the frame of the draw (playlist ids and plays, no title), frozen next to the sample
+  frame_file <- sub("\\.csv$", "_frame.csv", dest)
+  write_csv(fr |> select(playlist_id, n_plays, pi), frame_file)
   write_csv(smp, dest)
-  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
+  s3 <- initialize_s3()
+  s3$put_object(Bucket = "scoavoux", Key = sub("\\.csv$", "_frame.csv", key), Body = frame_file)
+  s3$put_object(Bucket = "scoavoux", Key = key, Body = dest)
   dest
 }
 
@@ -174,12 +181,12 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
 # Drawn once, by the "respondents" project only, and frozen on S3 (delete the object by hand to redraw). Any other
 # project fetches it, or gets nothing (character(0)) while it has not been drawn.
 # Sample ids: R0001... (in random order).
-draw_annotation_validation_round3 <- function(input_file, sample, size = 250, seed = 20261218,
+draw_annotation_validation_round3 <- function(input_file, sample, draw = FALSE, size = 250, seed = 20261218,
                                               key = paste0(annotation_s3_folder, "/inputs/validation_sample_round3.csv"),
                                               dest = "data/annotation/validation/validation_sample_round3.csv"){
   if(s3_exists(key)) return(fetch_s3_file(key, dest))
-  if(sample != "respondents"){
-    message("round-3 validation sample: not drawn yet (the \"respondents\" project draws it)")
+  if(sample != "respondents" || !isTRUE(draw)){
+    message("round-3 validation sample: not drawn yet (the \"respondents\" project draws it, once annotation_draw_round3 is TRUE)")
     return(character(0))
   }
   inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d"))
@@ -187,7 +194,8 @@ draw_annotation_validation_round3 <- function(input_file, sample, size = 250, se
   if(nrow(fr) < size) stop("fewer friends' playlists than the size of the sample")
   set.seed(seed)
   j <- sample.int(nrow(fr), size, prob = fr$n_plays)
-  smp <- fr[j, ] |> transmute(stratum = "friends", playlist_id, title, artists, n_plays, draw = row_number(),
+  fr$pi <- dsl_inclusion(fr$n_plays, size)   # inclusion probabilities in the frame of the draw, kept with the sample
+  smp <- fr[j, ] |> transmute(stratum = "friends", playlist_id, title, artists, n_plays, pi, draw = row_number(),
                               frame_n = nrow(fr), frame_plays = sum(fr$n_plays)) |>
     mutate(.o = sample.int(n())) |> arrange(.o) |>
     mutate(sample_id = sprintf("R%04d", row_number()), part = "round3", sheet = "friends_resp") |>
