@@ -240,3 +240,96 @@ compare_samples <- function(published_files, this_sample, samples = sample_names
   attr(wide, "manifests") <- man
   wide
 }
+
+# Types of own playlists by declared number of users of the account ------
+# (decision 2026-12-18: are the "person" playlists, and the others, a product of shared accounts?)
+# Run in a sample that holds sharers and non-sharers (the "respondents" project); NULL elsewhere.
+# Unit: the playlist makers (users with at least one labelled personal playlist) with an answer to the question.
+#   by_users   share of makers with at least one playlist of each type, and share of their labelled playlists of
+#              each type (production labels, NOT corrected: a comparison between groups, the same classifier for all),
+#              by declared number of users (1 / 2 / 3 / more than 3) and single against several;
+#   models     per type, logistic regression of "has at least one playlist of the type" on the declared number of
+#              users (reference: 1), in three nested specifications:
+#                m1  + log(number of labelled playlists)   (more playlists, more chances of each type)
+#                m2  + paying offer, age, household size
+#                m3  + children in the household
+#              odds ratios with 95% Wald intervals; the average difference in probability against 1 user
+#              (ame: mean predicted probability with everyone set to the level, minus the same with everyone at 1).
+#   household  number of makers by declared users x household size (the question may be misread by members of a
+#              family offer: a respondent who lives alone and declares several users is a flag of that).
+# Survey variables: E_nPeople_household (1, 2, 3, 4, "5 et +"), E_nKids_household (blank = not asked or not
+# answered: counted as no child, with an indicator), E_birth_year (age in 2023).
+sharing_survey_vars <- function(survey){
+  kids <- as.character(survey$E_nKids_household)
+  tibble(hashed_id = survey$hashed_id,
+         household = factor(as.character(survey$E_nPeople_household), levels = c("1", "2", "3", "4", "5 et +"),
+                            labels = c("1", "2", "3", "4", "5+")),
+         kids = !is.na(kids) & kids %in% c("1", "2", "3", "4 et +"),
+         kids_missing = is.na(kids) | kids == "",
+         age = 2023 - suppressWarnings(as.integer(survey$E_birth_year)))
+}
+
+analyse_sharing_types <- function(playlists, users, user_groups, survey, filename = out_path("sharing_types.csv")){
+  ug <- user_groups %>% filter(!is.na(account_users))
+  if(!nrow(ug) || n_distinct(ug$single_user) < 2){
+    message("sharing analysis: this sample has no variation in the declared number of users")
+    return(NULL)
+  }
+  long <- personal_types_long(playlists)
+  u <- long %>% group_by(hashed_id, category) %>% summarize(has = any(value == 1), n_type = sum(value == 1), .groups = "drop") %>%
+    left_join(long %>% group_by(hashed_id) %>% summarize(n_pl = n_distinct(pid), .groups = "drop"), by = "hashed_id") %>%
+    inner_join(ug, by = "hashed_id") %>%
+    left_join(users %>% select(hashed_id, pay_offer), by = "hashed_id") %>%
+    left_join(sharing_survey_vars(survey), by = "hashed_id") %>%
+    mutate(users_f = factor(as.character(account_users), levels = levels(account_users)),
+           sharing = ifelse(single_user, "single_user", "several_users"))
+  desc <- function(g) u %>% group_by(group = .data[[g]], category) %>%
+    summarize(n_makers = n(), share_makers_with = mean(has), n_playlists = sum(n_pl),
+              share_playlists = sum(n_type) / sum(n_pl), .groups = "drop") %>%
+    mutate(group = as.character(group), se_makers = sqrt(share_makers_with * (1 - share_makers_with) / n_makers))
+  by_users <- bind_rows(desc("users_f") %>% mutate(group = paste0("users_", gsub(" ", "_", group))), desc("sharing"))
+
+  specs <- list(m1 = "has ~ users_f + log(n_pl)",
+                m2 = "has ~ users_f + log(n_pl) + pay_offer + age + household",
+                m3 = "has ~ users_f + log(n_pl) + pay_offer + age + household + kids")
+  fit <- function(d, f){
+    d <- d[complete.cases(d[, all.vars(as.formula(f))]), ]
+    m <- tryCatch(suppressWarnings(glm(as.formula(f), data = d, family = binomial())), error = function(e) NULL)
+    if(is.null(m) || !m$converged) return(NULL)
+    co <- summary(m)$coefficients
+    k <- grep("^users_f", rownames(co), value = TRUE)
+    mf <- d
+    p_at <- function(l) mean(predict(m, newdata = mutate(mf, users_f = factor(l, levels = levels(d$users_f))), type = "response"))
+    p1 <- p_at(levels(d$users_f)[1])
+    tibble(term = sub("^users_f", "users_", k), estimate = co[k, 1], se = co[k, 2],
+           odds_ratio = exp(co[k, 1]), or_lo = exp(co[k, 1] - 1.96 * co[k, 2]), or_hi = exp(co[k, 1] + 1.96 * co[k, 2]),
+           p_value = co[k, 4], ame = purrr::map_dbl(sub("^users_f", "", k), p_at) - p1, p_ref = p1, n = nrow(mf))
+  }
+  models <- purrr::map_dfr(split(u, u$category), function(d)
+    purrr::imap_dfr(specs, function(f, s){ r <- fit(d, f); if(is.null(r)) NULL else mutate(r, category = d$category[1], spec = s) })) %>%
+    select(category, spec, term, everything())
+  makers <- u %>% distinct(hashed_id, users_f, household)
+  household <- makers %>% count(users = users_f, household, name = "n_makers")
+  res <- list(by_users = by_users, models = models, household = household, n_makers = nrow(makers))
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  write_csv(by_users, filename)
+  write_csv(models, sub("\\.csv$", "_models.csv", filename))
+  write_csv(household, sub("\\.csv$", "_household.csv", filename))
+  res
+}
+
+# For misc_numbers: sharing_<group>_<type>_share_makers / _share_playlists; sharing_<spec>_<type>_<term>_or (+ lo, hi, ame)
+misc_sharing_types <- function(sharing_types){
+  if(is.null(sharing_types)) return(NULL)
+  b <- sharing_types$by_users; m <- sharing_types$models
+  bind_rows(
+    b %>% transmute(name = paste0("sharing_", group, "_", category, "_share_makers"), value = share_makers_with,
+                    description = paste0("Share of playlist makers with at least one playlist of type ", category, " (production labels), declared users: ", group)),
+    b %>% transmute(name = paste0("sharing_", group, "_", category, "_share_playlists"), value = share_playlists,
+                    description = paste0("Share of labelled personal playlists of type ", category, " (production labels), declared users: ", group)),
+    b %>% distinct(group, n_makers) %>% transmute(name = paste0("sharing_", group, "_n_makers"), value = n_makers,
+                                                  description = paste0("Playlist makers, declared users: ", group)),
+    m %>% pivot_longer(c(odds_ratio, or_lo, or_hi, ame, p_value), names_to = "q") %>%
+      transmute(name = paste0("sharing_", spec, "_", category, "_", gsub(" ", "_", term), "_", q), value,
+                description = paste0("Has a playlist of type ", category, " on declared users (ref. 1), ", spec, ": ", q, " of ", term)))
+}

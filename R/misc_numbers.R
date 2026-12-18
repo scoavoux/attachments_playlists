@@ -38,7 +38,8 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                               like_dynamics_numbers = NULL, regimes_numbers = NULL,
                               sorting_numbers = NULL, playlist_types_numbers = NULL,
                               liked_listening_numbers = NULL, sample_numbers = NULL,
-                              like_routes_numbers = NULL, headline_numbers = NULL){
+                              like_routes_numbers = NULL, headline_numbers = NULL, double_coding_numbers = NULL,
+                              sharing_numbers = NULL){
   out <- list()
   add <- function(df, source) out[[length(out) + 1]] <<-
     mutate(df, name = as.character(name), value = as.numeric(value), description = as.character(description),
@@ -246,6 +247,11 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
 
   # Headline statistics by group of users and by common stratum (R/analyse_sample_comparison.R)
   if(!is.null(headline_numbers)) add(headline_numbers, "headline_numbers (headline_by_group)")
+
+  # Types of own playlists by declared number of users of the account (R/analyse_sample_comparison.R)
+  if(!is.null(sharing_numbers)) add(sharing_numbers, "sharing_numbers (sharing_types)")
+  # Agreement with the second coder (R/annotation_double_coding.R); absent until the filled sheet is on S3
+  if(!is.null(double_coding_numbers)) add(double_coding_numbers, "double_coding_numbers (annotation_double_coding_agreement)")
 
   res <- bind_rows(out)
   dups <- res$name[duplicated(res$name)]

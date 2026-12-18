@@ -164,3 +164,36 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
   initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
   dest
 }
+
+# Round-3 validation sample (decision 2026-12-18, notes/sample_switch_plan.md): the main sample is back to the
+# respondents, whose friends' playlists were never coded (the "others" sheet of the first sample was abandoned
+# uncoded, and its frame was the survey without the France rule).
+#   friends_resp  other users' playlists the respondents played from, proportional to plays, without replacement,
+#                 from the annotation input of the "respondents" sample (ALL respondents: the frame of the
+#                 non-sharers' estimates too, which use it as a domain; R/annotation_dsl.R)
+# Drawn once, by the "respondents" project only, and frozen on S3 (delete the object by hand to redraw). Any other
+# project fetches it, or gets nothing (character(0)) while it has not been drawn.
+# Sample ids: R0001... (in random order).
+draw_annotation_validation_round3 <- function(input_file, sample, size = 250, seed = 20261218,
+                                              key = paste0(annotation_s3_folder, "/inputs/validation_sample_round3.csv"),
+                                              dest = "data/annotation/validation/validation_sample_round3.csv"){
+  if(s3_exists(key)) return(fetch_s3_file(key, dest))
+  if(sample != "respondents"){
+    message("round-3 validation sample: not drawn yet (the \"respondents\" project draws it)")
+    return(character(0))
+  }
+  inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d"))
+  fr <- filter(inp, stratum == "friends", !is.na(n_plays), n_plays > 0)
+  if(nrow(fr) < size) stop("fewer friends' playlists than the size of the sample")
+  set.seed(seed)
+  j <- sample.int(nrow(fr), size, prob = fr$n_plays)
+  smp <- fr[j, ] |> transmute(stratum = "friends", playlist_id, title, artists, n_plays, draw = row_number(),
+                              frame_n = nrow(fr), frame_plays = sum(fr$n_plays)) |>
+    mutate(.o = sample.int(n())) |> arrange(.o) |>
+    mutate(sample_id = sprintf("R%04d", row_number()), part = "round3", sheet = "friends_resp") |>
+    select(sample_id, part, sheet, stratum, playlist_id, title, artists, n_plays, draw, frame_n, frame_plays)
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  write_csv(smp, dest)
+  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
+  dest
+}
