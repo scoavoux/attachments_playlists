@@ -301,10 +301,19 @@ list(
   tar_target(streams_file,         make_streams_file(streaming_data_files, users, streams_schema, stream_context_cols,
                                                      dir = file.path(s3_tables_dir, "streams")), format = "rds"),
 
+  # Likes: the favourites table (one row per user and song) and the plays not counted as listened that carry a
+  # like click or concern a favourite (read by the like analyses only; notes/like_routes_plan.md section 8)
+  tar_target(favourite_songs,      make_favourite_songs(favorites)),
+  tar_target(nonlistened_file,     make_nonlistened_file(streaming_data_files, streams_file, favourite_songs, streams_schema,
+                                                         stream_context_cols, dir = file.path(s3_tables_dir, "streams_nonlistened")),
+             format = "rds"),
+
   # Like at first sight ------
   tar_target(favorites_replayed_file,     make_favorites_replayed_file(streams_file, "fixed",
                                                                        path = file.path(s3_tables_dir, "favorites_replayed_fixed"),
-                                                                       horizons_months = censoring_horizons),
+                                                                       horizons_months = censoring_horizons,
+                                                                       nonlistened_file = nonlistened_file,
+                                                                       favourite_songs = favourite_songs),
              format = "rds"),
   # (~65M user x song rows: parquet files on S3, not loaded in R)
   # Left-censoring: "fixed" logic only. The original ("old") logic was compared
@@ -519,7 +528,9 @@ list(
   tar_target(like_dynamics,         make_like_dynamics(streams_file, context_family_map, playlists_raw, editorial_raw_file,
                                                        get_window_end(streams_overview),
                                                        horizons_months = censoring_horizons,
-                                                       max_rank = hazard_max_rank),
+                                                       max_rank = hazard_max_rank,
+                                                       nonlistened_file = nonlistened_file,
+                                                       favourite_songs = favourite_songs),
                                     format = "rds"),
   tar_target(like_hazard,           summarise_like_hazard(like_dynamics), repository = "local"),
   tar_target(gg_like_hazard,        plot_like_hazard(like_hazard, censoring_main_variant),

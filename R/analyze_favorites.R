@@ -15,10 +15,30 @@
 #    user's first year. A song first heard in year 1 is then kept and its first
 #    post-year-1 play is wrongly treated as its discovery.
 # 1 year = lubridate::duration(1, "year") = 365.25 days = 31557600 seconds.
+#
+# Like status (2026-12-18, notes/like_routes_plan.md section 8).
+# The songs, their plays and their first play are those of the listened plays, as before: same rows in this file,
+# same counts of plays. What changes is what we know of the like:
+#  - with nonlistened_file, a like clicked on a play not counted as listened is seen (table xs of
+#    fr_bucket_loop()). It is the moment of a like, not a play. The rank of the like is 1 + the number of
+#    listened plays before the click (for a click on a listened play: the rank of that play, as before); the
+#    replays after the like are the listened plays after the click. click_on_nonlistened tells these likes apart;
+#    with rank 1 they were made before the first listened play.
+#    Limit: a song liked on such a play and never listened to is not in the file (no listened play), so the likes
+#    made before the first listened play are here only when the song was listened to afterwards.
+#  - with favourite_songs: in_fav (the song is in the user's favourites) and status:
+#      click_like (click, in the favourites), unliked (click, not in the favourites any more),
+#      other_like (in the favourites, no click: liked outside a play), never_liked.
+#    Without it, in_fav and status are NULL.
+#  - a song with such a click during the user's first year is left out: it was known before the date its first
+#    listened play gives (left-censoring; see fr_like_rows_sql()).
+# Rows of the same second are ordered the same way at every run (listened play first).
 make_favorites_replayed_file <- function(streams_file, logic = c("fixed", "old"),
                                          path, user_subset = NULL,
-                                         horizons_months = c(6, 12)){
+                                         horizons_months = c(6, 12),
+                                         nonlistened_file = NULL, favourite_songs = NULL){
   logic <- match.arg(logic)
+  if(logic == "old" && !is.null(nonlistened_file)) stop("nonlistened_file is only handled with logic = 'fixed'")
   clear_table(path)
   # Right-censoring (end of the observation window): besides the play counts
   # over the whole window, we store the timestamps of the first play and of the
@@ -27,44 +47,77 @@ make_favorites_replayed_file <- function(streams_file, logic = c("fixed", "old")
   # to songs/likes with enough follow-up. 1 month = 1/12 of 365.25 days.
   hz <- horizon_seconds(horizons_months)
   hz_sql <- paste0(purrr::imap_chr(hz, function(sec, h) sprintf("
-            CAST(sum(CASE WHEN ts_listen <= ts_first_w + %1$.0f THEN 1 ELSE 0 END) AS INTEGER)
+            CAST(sum(CASE WHEN NOT nl AND ts_listen <= ts_first_w + %1$.0f THEN 1 ELSE 0 END) AS INTEGER)
               AS nlisten_%2$sm_after_discovery,
             CASE WHEN max(scl) > 0 THEN
-              CAST(sum(CASE WHEN scl > 0 AND ts_listen <= ts_like_w + %1$.0f THEN 1 ELSE 0 END) - 1 AS INTEGER) END
+              CAST(sum(CASE WHEN NOT nl AND scl > 0 AND ts_listen <= ts_like_w + %1$.0f THEN 1 ELSE 0 END)
+                   - max(CASE WHEN first_click AND NOT nl THEN 1 ELSE 0 END) AS INTEGER) END
               AS nlisten_%2$sm_after_clicked_love,", sec, h)), collapse = "")
+  has_fav <- !is.null(favourite_songs)
+  fav_sql <- if(has_fav) list(join = "LEFT JOIN fav f ON f.uid = agg.uid AND f.song_id = TRY_CAST(agg.song_id AS BIGINT)",
+                              in_fav = "f.uid IS NOT NULL") else list(join = "", in_fav = "CAST(NULL AS BOOLEAN)")
   fr_bucket_loop(streams_file, logic, user_subset = user_subset,
+                 nonlistened_file = nonlistened_file, favourite_songs = favourite_songs,
                  fun = function(con, kept, b){
+    # nl: like click on a play not counted as listened; n: order of the rows of the song; ln: number of listened
+    # plays up to the row; scl: number of clicks up to the row
     DBI::dbExecute(con, sprintf("
       COPY (
-        WITH kept AS (%s),
-        p AS (
-          SELECT uid, song_id, ts_listen, click_loved, context_4,
-            row_number() OVER (PARTITION BY uid, song_id ORDER BY ts_listen) AS n,
-            sum(click_loved) OVER (PARTITION BY uid, song_id ORDER BY ts_listen
-                                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS scl,
-            min(ts_listen) OVER (PARTITION BY uid, song_id) AS ts_first_w,
+        WITH kept AS (%1$s),
+        p0 AS (%6$s),
+        p1 AS (
+          SELECT *,
+            row_number() OVER w AS n,
+            sum(CASE WHEN click_loved = 1 THEN 1 ELSE 0 END) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS scl,
+            sum(CASE WHEN nl THEN 0 ELSE 1 END) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS ln,
+            min(CASE WHEN NOT nl THEN ts_listen END) OVER (PARTITION BY uid, song_id) AS ts_first_w,
             min(CASE WHEN click_loved = 1 THEN ts_listen END) OVER (PARTITION BY uid, song_id) AS ts_like_w
-          FROM kept
+          FROM p0
+          WINDOW w AS (PARTITION BY uid, song_id ORDER BY ts_listen, nl, click_loved DESC NULLS LAST, context_4 NULLS LAST)
         ),
+        p AS (SELECT *, click_loved = 1 AND scl = 1 AS first_click FROM p1),
         agg AS (
           SELECT uid, song_id,
-            CAST(count(*) AS INTEGER) AS nlisten_after_discovery,
-            first(context_4 ORDER BY n) AS context_at_discovery,
-            CASE WHEN max(scl) > 0 THEN CAST(count(*) FILTER (WHERE scl > 0) - 1 AS INTEGER) END
+            CAST(count(*) FILTER (WHERE NOT nl) AS INTEGER) AS nlisten_after_discovery,
+            first(context_4 ORDER BY n) FILTER (WHERE NOT nl) AS context_at_discovery,
+            CASE WHEN max(scl) > 0 THEN CAST(count(*) FILTER (WHERE scl > 0 AND NOT nl)
+                                             - max(CASE WHEN first_click AND NOT nl THEN 1 ELSE 0 END) AS INTEGER) END
               AS nlisten_after_clicked_love,
-            CAST(min(n) FILTER (WHERE click_loved = 1) AS INTEGER) AS nlisten_at_clicked_love,
+            CAST(min(ln + CASE WHEN nl THEN 1 ELSE 0 END) FILTER (WHERE first_click) AS INTEGER) AS nlisten_at_clicked_love,
             first(context_4 ORDER BY n) FILTER (WHERE click_loved = 1) AS context_at_clicked_love,
-            %s
+            %2$s
             min(ts_first_w) AS ts_first_play,
-            min(ts_like_w) AS ts_clicked_love
+            min(ts_like_w) AS ts_clicked_love,
+            bool_or(nl) FILTER (WHERE first_click) AS click_on_nonlistened,
+            CAST(count(*) FILTER (WHERE click_loved = 1) AS INTEGER) AS n_clicks,
+            max(ts_listen) FILTER (WHERE click_loved = 1) AS ts_last_click
           FROM p GROUP BY uid, song_id
         )
-        SELECT uid.hashed_id, agg.* EXCLUDE (uid)
-        FROM agg JOIN uid USING (uid)
-      ) TO '%s' (FORMAT parquet, COMPRESSION zstd)", kept, hz_sql,
-      file.path(path, sprintf("bucket_%02d.parquet", b))))
+        SELECT uid.hashed_id, agg.* EXCLUDE (uid), %3$s AS in_fav,
+          CASE WHEN %3$s IS NULL THEN NULL
+               WHEN agg.ts_clicked_love IS NOT NULL AND %3$s THEN 'click_like'
+               WHEN agg.ts_clicked_love IS NOT NULL THEN 'unliked'
+               WHEN %3$s THEN 'other_like' ELSE 'never_liked' END AS status
+        FROM agg JOIN uid USING (uid) %4$s
+      ) TO '%5$s' (FORMAT parquet, COMPRESSION zstd)", kept, hz_sql, fav_sql$in_fav, fav_sql$join,
+      file.path(path, sprintf("bucket_%02d.parquet", b)), fr_like_rows_sql(c("ts_listen", "click_loved", "context_4"))))
   })
   table_ref(path)
+}
+
+# Rows of a like analysis, from the CTE `kept` (plays kept by the left-censoring rule) and the tables xs and uf of
+# fr_bucket_loop(): the plays (nl = FALSE) and the like clicks made on non-listened plays of the same songs
+# (nl = TRUE). A song with such a click during the user's first year is left out altogether: the click shows that
+# the song was known in the burn-in year, whatever the date of its first listened play.
+fr_like_rows_sql <- function(cols){
+  sprintf("
+          SELECT k.uid, k.song_id, %1$s, FALSE AS nl
+          FROM kept k ANTI JOIN xb ON k.uid = xb.uid AND k.song_id = xb.song_id
+          UNION ALL
+          SELECT x.uid, x.song_id, %2$s, TRUE AS nl
+          FROM xs x SEMI JOIN (SELECT DISTINCT uid, song_id FROM kept) k ON x.uid = k.uid AND x.song_id = k.song_id
+          ANTI JOIN xb ON x.uid = xb.uid AND x.song_id = xb.song_id",
+          paste0("k.", cols, collapse = ", "), paste0("x.", cols, collapse = ", "))
 }
 
 # Horizons in months -> seconds (1 year = 365.25 days, as lubridate), named by month
@@ -108,8 +161,16 @@ fr_kept_sql <- function(logic = c("fixed", "old")){
 #    register lookup tables keyed by uid);
 #  - annotate_sql: a SELECT over `s0` (the raw bucket table, with uid) whose
 #    result becomes `s` (e.g. to add the source of each play).
+#
+# For the like analyses only (2026-12-18, notes/like_routes_plan.md section 8):
+#  - nonlistened_file (make_nonlistened_file()): table `xs`, the like clicks made on plays not counted as
+#    listened, with the columns of `s` (annotated the same way). One row per (user, song, time). `s`, `uf` and
+#    the plays kept by the left-censoring rule are untouched: these rows are moments of a like, never plays.
+#    Without the argument `xs` is empty. fr_like_rows_sql() gives the rows of an analysis: plays kept + these clicks.
+#  - favourite_songs (make_favourite_songs()): table `fav` (uid, song_id BIGINT), the favourites of the users.
 fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
-                           extra_cols = character(), setup = NULL, annotate_sql = NULL){
+                           extra_cols = character(), setup = NULL, annotate_sql = NULL,
+                           nonlistened_file = NULL, favourite_songs = NULL){
   # Low budget: this runs on a 14 GB laptop with ~3 GB free; DuckDB spills
   # the window sorts to temp_directory.
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
@@ -123,6 +184,12 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
   DBI::dbExecute(con, sprintf("
     CREATE TEMP TABLE uid AS
     SELECT hashed_id, CAST(uid AS INTEGER) AS uid FROM %s %s", streams_users_sql(streams_file), subset_sql))
+  if(!is.null(favourite_songs)){
+    duckdb::duckdb_register(con, "fav_r", favourite_songs)
+    DBI::dbExecute(con, "CREATE TEMP TABLE fav AS
+      SELECT DISTINCT uid.uid, CAST(f.song_id AS BIGINT) AS song_id FROM fav_r f JOIN uid USING (hashed_id)")
+    duckdb::duckdb_unregister(con, "fav_r")
+  }
   if(!is.null(setup)) setup(con)
   kept <- fr_kept_sql(logic)
   cols <- paste0("s.", c("ts_listen", "song_id", "click_loved", "context_4", extra_cols), collapse = ", ")
@@ -130,7 +197,7 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
   out <- vector("list", length(buckets))
   for(i in seq_along(buckets)){
     b <- buckets[i]
-    DBI::dbExecute(con, "DROP TABLE IF EXISTS s; DROP TABLE IF EXISTS s0; DROP TABLE IF EXISTS uf;")
+    DBI::dbExecute(con, "DROP TABLE IF EXISTS s; DROP TABLE IF EXISTS s0; DROP TABLE IF EXISTS uf; DROP TABLE IF EXISTS xs;")
     DBI::dbExecute(con, sprintf("
       CREATE TEMP TABLE %s AS
       SELECT uid.uid, %s
@@ -142,6 +209,35 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
     }
     DBI::dbExecute(con, "
       CREATE TEMP TABLE uf AS SELECT uid, min(ts_listen) AS user_first FROM s GROUP BY uid")
+    if(is.null(nonlistened_file)){
+      DBI::dbExecute(con, "CREATE TEMP TABLE xs AS SELECT * FROM s LIMIT 0")
+    } else {
+      # the clicks, in a table with the column types of the plays (the two extracts are written file by file
+      # from raw files whose song id is a number or a string: a string id is normalised as the context id is)
+      base <- ifelse(is.null(annotate_sql), "xs", "s0")
+      ty <- DBI::dbGetQuery(con, "SELECT column_type FROM (DESCRIBE s) WHERE column_name = 'song_id'")$column_type
+      song <- if(grepl("CHAR", ty)) "coalesce(CAST(TRY_CAST(x.song_id AS BIGINT) AS VARCHAR), CAST(x.song_id AS VARCHAR))" else
+        sprintf("TRY_CAST(x.song_id AS %s)", ty)
+      xcols <- paste0("x.", c("ts_listen", "song_id", "click_loved", "context_4", extra_cols), collapse = ", ")
+      xcols <- sub("x.song_id", paste(song, "AS song_id"), xcols, fixed = TRUE)
+      DBI::dbExecute(con, sprintf("
+        CREATE TEMP TABLE %1$s AS
+        SELECT uid, %2$s FROM (SELECT uid.uid, %3$s FROM %4$s x JOIN uid USING (hashed_id)
+                               WHERE x.bucket = %5$d AND x.click_loved = 1 AND x.song_id IS NOT NULL)
+        WHERE song_id IS NOT NULL
+        QUALIFY row_number() OVER (PARTITION BY uid, song_id, ts_listen ORDER BY %6$s) = 1",
+        base, paste(c("ts_listen", "song_id", "click_loved", "context_4", extra_cols), collapse = ", "), xcols,
+        streams_plays_sql(nonlistened_file), b,
+        paste0(c("context_4", extra_cols), " NULLS LAST", collapse = ", ")))
+      if(!is.null(annotate_sql)){
+        DBI::dbExecute(con, paste("CREATE TEMP TABLE xs AS", annotate_sql))
+        DBI::dbExecute(con, "DROP TABLE s0")
+      }
+    }
+    # xb: songs with such a click during the user's first year (see fr_like_rows_sql())
+    DBI::dbExecute(con, "DROP TABLE IF EXISTS xb")
+    DBI::dbExecute(con, "CREATE TEMP TABLE xb AS
+      SELECT DISTINCT x.uid, x.song_id FROM xs x JOIN uf USING (uid) WHERE x.ts_listen <= uf.user_first + 31557600")
     out[[i]] <- fun(con, kept, b)
   }
   out
