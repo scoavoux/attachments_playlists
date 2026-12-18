@@ -7,6 +7,19 @@ temp_dir   <- "data/temp"
 out_path  <- function(f) file.path(output_dir, f)
 temp_path <- function(f) if(nzchar(f)) file.path(temp_dir, f) else temp_dir
 
+# One line per step in output/<sample>/timing_log.csv (time, label, bucket, seconds to load and to run, DuckDB
+# settings of the environment): to see where a server run spends its time. Never fails the caller.
+log_timing <- function(label, bucket = NA, load = NA, run = NA, file = out_path("timing_log.csv")){
+  try({
+    dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
+    row <- data.frame(time = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), label = label, bucket = bucket,
+                      load_s = round(load, 1), run_s = round(run, 1),
+                      memory_limit = Sys.getenv("DUCKDB_MEMORY_LIMIT", NA), threads = Sys.getenv("DUCKDB_THREADS", NA))
+    utils::write.table(row, file, sep = ",", row.names = FALSE, col.names = !file.exists(file), append = file.exists(file), qmethod = "double")
+  }, silent = TRUE)
+  invisible(NULL)
+}
+
 initialize_s3 <- function(){
   require("paws")
   s3 <- paws::s3(config = list(

@@ -1,8 +1,11 @@
-# Playlists the control group plays music from whose title and tracklist we do not have.
-# Run on the SERVER from code/, after tar_make() has built streams_file (never on the laptop):
-#   Rscript scripts/list_missing_played_playlists.R [folder of the stream extract, default: control sample on S3]
-# Prints AGGREGATES ONLY. Uploads to s3://scoavoux/records_w3/playlists_played/missing_ids.csv:
-#   playlist_id, n_plays, n_users (no user ids), most played first.
+# Playlists the users of a sample play music from whose title and tracklist we do not have.
+# Run on the SERVER from code/, after tar_make() has built streams_file for that sample (never on the laptop):
+#   Rscript scripts/list_missing_played_playlists.R <sample: control | respondents | nonsharers>
+# The users are those of the sample's stream extract (its users.parquet), so the sample's rules are those of the
+# pipeline. "respondents" covers "nonsharers" (a subset): run it for "respondents" only.
+# Prints AGGREGATES ONLY. Uploads to s3://scoavoux/records_w3/playlists_played/missing_ids_<sample>.csv:
+#   playlist_id, n_plays, n_users (no user ids), most played first. Playlists already fetched for another sample
+#   are still listed: the fetch script skips the ids of its output file (its checkpoint), so fetch into the same file.
 # The Deezer API fetch then runs from that file (scripts/fetch_deezer_playlists.py).
 # "Played from": listened songs from 2018 to the end of the analysis window (May 2023) whose detailed context is a
 # playlist context. Reads the table of the target streams_file (R/s3_tables.R): the same 19 part- files as the analysis, already filtered to
@@ -14,9 +17,8 @@ source("R/s3_tables.R")
 suppressMessages({library(DBI); library(dplyr)})
 
 # dir: folder of the extract; one bucket of users at a time, so only (playlist, user) counts stay in memory
-list_played_playlists <- function(con, dir, f_grp, f_pl){
-  dbExecute(con, sprintf("CREATE OR REPLACE TEMP TABLE ctl AS
-    SELECT DISTINCT hashed_id FROM read_parquet('%s') WHERE is_in_control_group", f_grp))
+list_played_playlists <- function(con, dir, f_pl){
+  dbExecute(con, sprintf("CREATE OR REPLACE TEMP TABLE ctl AS SELECT DISTINCT hashed_id FROM %s", streams_users_sql(dir)))
   dbExecute(con, "CREATE OR REPLACE TEMP TABLE pu (playlist_id BIGINT, hashed_id VARCHAR, n BIGINT)")
   for(b in streams_buckets(con, dir)){
     message(format(Sys.time(), "%H:%M:%S "), "users, bucket ", b)
@@ -27,8 +29,8 @@ list_played_playlists <- function(con, dir, f_grp, f_pl){
       GROUP BY ALL", streams_plays_sql(dir), b))
   }
   n_ctl <- dbGetQuery(con, "SELECT count(DISTINCT hashed_id) AS n FROM pu")$n
-  message("Control-group users with plays from a playlist: ", n_ctl)
-  if(n_ctl == 0) stop("No control-group user in these files: is streams_file built for the control sample?")
+  message("Users of the sample with plays from a playlist: ", n_ctl)
+  if(n_ctl == 0) stop("No user with plays from a playlist in this extract")
   # sorted in R: ORDER BY is not reliable here (preserve_insertion_order = false in duck_connect())
   dbGetQuery(con, sprintf("
     WITH p AS (SELECT playlist_id, sum(n) AS n_plays, count(DISTINCT hashed_id) AS n_users FROM pu GROUP BY playlist_id),
@@ -56,15 +58,19 @@ summarise_missing <- function(res){
 if(!exists("TEST_RUN")){
   con <- duck_connect(memory_limit = "12GB", threads = 8L)
   set_s3_options(con)
-  ctx_dir <- commandArgs(trailingOnly = TRUE)[1]
-  if(is.na(ctx_dir)) ctx_dir <- "s3://scoavoux/attachments_playlists_control/tables/streams"
+  smp <- commandArgs(trailingOnly = TRUE)[1]
+  prefixes <- c(control = "attachments_playlists_control", respondents = "attachments_playlists",
+                nonsharers = "attachments_playlists_nonsharers")   # as sample_s3_prefixes in _targets.R
+  if(is.na(smp) || !smp %in% names(prefixes)) stop("give the sample: control, respondents or nonsharers")
+  ctx_dir <- sprintf("s3://scoavoux/%s/tables/streams", prefixes[[smp]])
   res <- list_played_playlists(con, ctx_dir,
-    s3_uri("records_w3/survey/RECORDS_hashed_user_group.parquet"),
     s3_uri("records_w3/playlists_data/RECORDS_hashed_user_playlists.parquet"))
   dbDisconnect(con, shutdown = TRUE)
   summarise_missing(res)
-  out <- "data/temp/missing_ids.csv"
+  dir.create("data/temp", recursive = TRUE, showWarnings = FALSE)
+  out <- sprintf("data/temp/missing_ids_%s.csv", smp)
   readr::write_csv(select(filter(res, !have_it), playlist_id, n_plays, n_users), out)
-  initialize_s3()$put_object(Bucket = "scoavoux", Key = "records_w3/playlists_played/missing_ids.csv", Body = out)
-  message("Uploaded records_w3/playlists_played/missing_ids.csv")
+  key <- sprintf("records_w3/playlists_played/missing_ids_%s.csv", smp)
+  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = out)
+  message("Uploaded ", key)
 }
