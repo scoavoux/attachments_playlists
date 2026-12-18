@@ -66,27 +66,38 @@ summarise_played_type_shares <- function(played_playlists, production_input_file
   res
 }
 
-# Share of plays by type: one point per source (DSL estimate, 95% interval), categories grouped by family.
+# Share of plays by type (DSL estimate, 95% interval): one column per source, categories grouped by family. The
+# aggregate ("All playlists") is the first column, set apart, and is repeated as a vertical mark in the columns of
+# the three sources. Column headers give the share of the typed plays that each source holds (coverage).
 plot_played_type_shares <- function(played_type_shares, filename = "output/played_types_shares.png"){
   set_ggplot_options()
-  d <- played_type_shares |> filter(outcome %in% type_order) |>
+  src <- c("own", "friends", "editorial")
+  w <- attr(played_type_shares, "coverage") |> filter(source %in% src) |> mutate(p = plays_typed / sum(plays_typed))
+  hdr <- c(all = unname(played_sources[["all"]]),
+           setNames(sprintf("%s\n%s of plays", played_sources[w$source], scales::percent(w$p, accuracy = 1)), w$source))
+  d <- played_type_shares |> filter(outcome %in% type_order, source %in% c("all", src)) |>
     mutate(family = factor(family_short[family], levels = c("Music", "User", "Context"),
                            labels = c("Music-centered", "User-centered", "Context-centered")),
-           category = str_to_sentence(outcome),
-           source_label = factor(source_label, levels = rev(unname(played_sources)))) |>
-    group_by(category) |> mutate(o = share_dsl[source == "all"]) |> ungroup() |>
-    arrange(family, o) |> mutate(category = fct_inorder(category))
-  gg <- ggplot(d, aes(share_dsl, category, colour = source_label)) +
-    geom_pointrange(aes(xmin = lo, xmax = hi), position = position_dodge(width = .7), size = .25) +
-    facet_grid(family ~ ., scales = "free_y", space = "free_y") +
-    scale_x_continuous(labels = scales::percent) +
-    scale_colour_manual(values = playlist_source_colours) +
-    guides(colour = guide_legend(reverse = TRUE, nrow = 2)) +
-    labs(x = "Share of plays from playlists (DSL-corrected, 95% interval)", y = NULL, colour = NULL,
-         caption = "Plays of the control group from typed playlists, favourites excluded.\nA play can count for several types; an estimate can fall below 0 for a rare type.") +
-    theme(legend.position = "bottom", strip.text.y = element_text(angle = 0, hjust = 0))
+           category = str_to_sentence(outcome)) |>
+    group_by(category) |> mutate(overall = share_dsl[source == "all"]) |> ungroup() |>
+    arrange(family, overall) |>
+    mutate(category = fct_inorder(category),
+           panel = factor(hdr[source], levels = hdr[c("all", src)]))
+  gg <- ggplot(d, aes(share_dsl, category)) +
+    geom_col(aes(fill = family), width = .75) +
+    geom_point(data = filter(d, source != "all"), aes(x = overall), shape = "|", size = 5, colour = "grey15") +
+    geom_errorbar(aes(xmin = lo, xmax = hi), orientation = "y", width = .25, colour = "grey15", linewidth = .4) +
+    facet_grid(family ~ panel, scales = "free_y", space = "free_y", switch = "y") +
+    scale_x_continuous(labels = scales::percent, breaks = c(0, .2, .4)) +
+    scale_fill_manual(values = family_colours) +
+    labs(x = "Share of plays from playlists (DSL-corrected, 95% interval)", y = NULL,
+         caption = "Plays from typed playlists, favourites excluded. A play can count for several types;\nan estimate can fall below 0 for a rare type. Vertical mark: share over all playlists (first column).") +
+    theme(legend.position = "none", strip.placement = "outside",
+          strip.text.y.left = element_text(angle = 90), strip.text.x = element_text(face = "bold", vjust = 0),
+          panel.spacing.x = unit(c(2.2, .8, .8), "lines"), panel.grid.major.y = element_blank(),
+          plot.caption = element_text(hjust = 0, size = 9))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
-  ggsave(filename, gg, width = 8, height = 7)
+  ggsave(filename, gg, width = 10, height = 6)
   filename
 }
 
