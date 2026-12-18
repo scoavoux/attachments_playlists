@@ -616,7 +616,11 @@ plot_regimes_shares_pairs <- function(user_regimes, params, filename = "output/r
 # variables.
 # Boxes: quartiles and median; whiskers: 10th and 90th percentiles. The users beyond are not drawn: the counts are so
 # right-skewed that a few extreme users would flatten every box.
-plot_regimes_features <- function(user_regimes, params, filename = "output/regimes_features.png"){
+# `unlikes` (summarise_unlikes(), R/analyse_unlikes.R) gives two supplementary variables measured on the favourites
+# table and on all like clicks: the share of favourites also in another own playlist, and the unlike ratio
+# (unliked songs / number expected for clicks of the same year; 1 = as all users). Without it, the panel shows the
+# click-based share used until 2026-12-18.
+plot_regimes_features <- function(user_regimes, params, unlikes = NULL, filename = "output/regimes_features.png"){
   set_ggplot_options()
   pct <- function(x) scales::percent(x, accuracy = 1)
   t <- pct(params$t_main); t2 <- pct(params$t2)
@@ -633,9 +637,18 @@ plot_regimes_features <- function(user_regimes, params, filename = "output/regim
             fav_share_own = "Favourites share of\narchive plays", eff_n_pl = "Effective no. of\nplaylists played")
   other <- c(n_personal_playlists = "No. of personal\nplaylists",
              n_pl_ge_N = as.character(str_glue("Own playlists with\n≥ {params$n_min_plays_pl} plays")),
-             likes_per_1000 = "Likes per\n1,000 plays", share_liked_in_other_pl = "Share of liked songs also\nin another own playlist")
+             likes_per_1000 = "Likes while playing\nper 1,000 plays", share_liked_in_other_pl = "Share of liked songs also\nin another own playlist")
   d <- user_regimes %>% filter(period == "all", regime != "insufficient_data") %>%
     mutate(regime = factor(regime_names[as.character(regime)], levels = rev(regime_names)))
+  note <- ""
+  if(!is.null(unlikes)){
+    d <- left_join(d, select(unlikes$users, hashed_id, share_fav_in_other_pl, unlike_ratio), by = "hashed_id")
+    other <- c(other[setdiff(names(other), "share_liked_in_other_pl")],
+               share_fav_in_other_pl = "Share of favourites also\nin another own playlist",
+               unlike_ratio = "Unlikes, relative to\nall users (1 = same)")
+    note <- paste0("\nUnlikes: songs liked while playing that are no longer in the favourites, over the number expected for songs\n",
+                   "liked as long ago (users with >= ", unlikes$min_clicked, " such likes).")
+  }
 
   prev <- d %>% count(regime, .drop = FALSE) %>% mutate(share = n / sum(n))
   # Labels drawn as text, not as axis labels: name in bold, rule in plain, below it
@@ -670,7 +683,7 @@ plot_regimes_features <- function(user_regimes, params, filename = "output/regim
   g_b <- boxes(used, "B. Variables used to build the regimes")
   g_c <- boxes(other, "C. Supplementary variables") +
     labs(caption = str_glue("Users with >= {scales::comma(params$min_plays)} plays, whole window. If several shares reach {t}, the largest one counts.\n",
-                            "Boxes: quartiles and median; whiskers: 10th and 90th percentiles (more extreme users not shown)."))
+                            "Boxes: quartiles and median; whiskers: 10th and 90th percentiles (more extreme users not shown).", note))
   # ggplotGrob() needs an open device to measure text: a null one (no Rplots.pdf); the margins absorb the difference
   # in text width with the png
   grDevices::pdf(NULL); on.exit(grDevices::dev.off())

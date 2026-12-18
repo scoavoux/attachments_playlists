@@ -169,7 +169,10 @@ plot_type_prevalence <- function(type_prevalence_sim, filename = "output/playlis
 # 3. Share of tracks of each playlist type that the user has liked (song in the
 # user's favourites, favourites file snapshot). Per playlist share, then
 # averaged by type (mean, median), and pooled (all tracks of the type).
-summarise_liked_share_by_type <- function(playlists, playlist_membership_file, favorites,
+# With like_clicks_file (make_like_clicks_file(), R/analyse_unlikes.R): also the share of tracks once liked and
+# since unliked (a like click on the song, and the song is no longer in the favourites). Only likes made while
+# playing can be seen as unliked: a lower bound.
+summarise_liked_share_by_type <- function(playlists, playlist_membership_file, favorites, like_clicks_file = NULL,
                                           filename = "output/playlist_types_liked_share.csv"){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
@@ -179,24 +182,32 @@ summarise_liked_share_by_type <- function(playlists, playlist_membership_file, f
   duckdb::duckdb_register(con, "ann", ptl %>% distinct(hashed_id, pid))
   duckdb::duckdb_register(con, "fav", favorites %>% filter(item_type == "song") %>%
                             transmute(hashed_id, song_id = as.numeric(item_id)) %>% distinct())
+  unl <- if(is.null(like_clicks_file)) "SELECT NULL AS hashed_id, CAST(NULL AS BIGINT) AS song_id WHERE FALSE" else
+    sprintf("SELECT DISTINCT hashed_id, song_id FROM read_parquet('%s/*.parquet') WHERE NOT in_fav", like_clicks_file)
   per_pl <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
     WITH m AS (SELECT DISTINCT hashed_id, pid, song_id FROM read_parquet('%s/*.parquet') WHERE NOT is_fav),
-    f AS (SELECT DISTINCT hashed_id, CAST(song_id AS BIGINT) AS song_id FROM fav)
+    f AS (SELECT DISTINCT hashed_id, CAST(song_id AS BIGINT) AS song_id FROM fav),
+    u AS (%s)
     SELECT m.hashed_id, m.pid, CAST(count(*) AS DOUBLE) AS n_tracks,
-      CAST(count(f.song_id) AS DOUBLE) AS n_liked
+      CAST(count(f.song_id) AS DOUBLE) AS n_liked,
+      CAST(count(u.song_id) FILTER (WHERE f.song_id IS NULL) AS DOUBLE) AS n_unliked
     FROM m LEFT JOIN f ON m.hashed_id = f.hashed_id AND m.song_id = f.song_id
+    LEFT JOIN u ON m.hashed_id = u.hashed_id AND m.song_id = u.song_id
     SEMI JOIN ann a ON m.hashed_id = a.hashed_id AND m.pid = a.pid
-    GROUP BY m.hashed_id, m.pid", playlist_membership_file)))
+    GROUP BY m.hashed_id, m.pid", playlist_membership_file, unl)))
+  if(is.null(like_clicks_file)) per_pl$n_unliked <- NA_real_
   d <- per_pl %>% inner_join(DBI::dbGetQuery(con, "SELECT * FROM types"), by = c("hashed_id", "pid")) %>%
     mutate(family = family_short[as.character(recode_playlists(category, .what = "large_cat"))],
-           share = n_liked / n_tracks)
+           share = n_liked / n_tracks, share_u = n_unliked / n_tracks)
   summ <- function(x) summarize(x, n_playlists = n(), mean_share_liked = mean(share), median_share_liked = median(share),
                                 pooled_share_liked = sum(n_liked) / sum(n_tracks),
-                                share_playlists_no_liked = mean(n_liked == 0), .groups = "drop")
+                                share_playlists_no_liked = mean(n_liked == 0),
+                                mean_share_unliked = mean(share_u), pooled_share_unliked = sum(n_unliked) / sum(n_tracks),
+                                .groups = "drop")
   res <- bind_rows(d %>% group_by(family, category) %>% summ() %>% mutate(level = "category"),
                    d %>% distinct(hashed_id, pid, family, .keep_all = TRUE) %>% group_by(family) %>% summ() %>%
                      mutate(category = paste0("(family) ", family), level = "family"),
-                   per_pl %>% filter(n_tracks > 0) %>% mutate(share = n_liked / n_tracks) %>% summ() %>%
+                   per_pl %>% filter(n_tracks > 0) %>% mutate(share = n_liked / n_tracks, share_u = n_unliked / n_tracks) %>% summ() %>%
                      mutate(family = NA, category = "(all annotated personal playlists)", level = "all"))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)
@@ -210,14 +221,33 @@ plot_liked_share_by_type <- function(liked_share, filename = "output/playlist_ty
                            labels = c("Music-centered", "User-centered", "Context-centered")),
            category = str_to_sentence(category)) %>%
     arrange(family, mean_share_liked) %>% mutate(category = fct_inorder(category))
-  gg <- ggplot(d, aes(mean_share_liked, category, fill = family)) +
-    geom_col() +
-    scale_fill_manual(values = family_colours) +
-    facet_grid(family ~ ., scales = "free_y", space = "free_y") +
-    scale_x_continuous(labels = scales::percent) +
-    labs(x = "Average share of the playlist's tracks that the user has liked", y = NULL) +
-    theme(legend.position = "none", strip.text.y = element_text(angle = 0, hjust = 0))
-  ggsave(filename, gg, width = 8, height = 5)
+  has_unliked <- "mean_share_unliked" %in% names(d) && any(!is.na(d$mean_share_unliked))
+  if(!has_unliked){
+    gg <- ggplot(d, aes(mean_share_liked, category, fill = family)) +
+      geom_col() +
+      scale_fill_manual(values = family_colours) +
+      facet_grid(family ~ ., scales = "free_y", space = "free_y") +
+      scale_x_continuous(labels = scales::percent) +
+      labs(x = "Average share of the playlist's tracks that the user has liked", y = NULL) +
+      theme(legend.position = "none", strip.text.y = element_text(angle = 0, hjust = 0))
+  } else {
+    # two segments per bar: in the favourites (colour of the family), once liked then unliked (same colour, pale)
+    st <- c(liked = "In the favourites", unliked = "Once liked, since unliked")
+    dl <- d %>% select(family, category, liked = mean_share_liked, unliked = mean_share_unliked) %>%
+      pivot_longer(c(liked, unliked), names_to = "status", values_to = "share") %>%
+      mutate(status = factor(st[status], levels = rev(st)))
+    gg <- ggplot(dl, aes(share, category, fill = family, alpha = status)) +
+      geom_col(colour = "white", linewidth = .4) +
+      scale_fill_manual(values = family_colours, guide = "none") +
+      scale_alpha_manual(values = setNames(c(1, .4), st), breaks = unname(st), name = NULL,
+                         guide = guide_legend(override.aes = list(fill = "grey30"))) +
+      facet_grid(family ~ ., scales = "free_y", space = "free_y") +
+      scale_x_continuous(labels = scales::percent) +
+      labs(x = "Average share of the playlist's tracks", y = NULL,
+           caption = "Unliked: the song was liked while playing and is no longer in the favourites.\nLikes made outside a play and removed since cannot be seen.") +
+      theme(legend.position = "bottom", strip.text.y = element_text(angle = 0, hjust = 0), plot.caption = element_text(hjust = 0))
+  }
+  ggsave(filename, gg, width = 8, height = ifelse(has_unliked, 5.8, 5))
   filename
 }
 
