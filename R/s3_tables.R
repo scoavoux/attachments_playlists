@@ -62,8 +62,10 @@ set_s3_options <- function(con){
 #   plays/part_XX/bucket=B/data_N.parquet  plays of the users of bucket B found in raw file XX
 # The analyses go through the users bucket by bucket (fr_bucket_loop()), and read only the files of that bucket.
 # (Until 2026-12-13: two local extracts, 3.1 + 3.8 GB, the first a subset of the columns of the second.)
+# 64 buckets since 2026-12-19 (32 before): the extract now holds the users of the three samples, about twice as many.
+# The analyses read the bucket list from users.parquet (streams_buckets()), so nothing else depends on the number.
 make_streams_file <- function(streaming_data_files, users, streams_schema, stream_context_cols, dir,
-                              n_buckets = 32L, max_attempts = 3, uri = s3_uri){
+                              n_buckets = 64L, max_attempts = 3, uri = s3_uri){
   colmap <- resolve_stream_context_cols(streams_schema, stream_context_cols)
   keys <- streaming_data_files$Key
   miss <- setdiff(keys, colmap$key)
