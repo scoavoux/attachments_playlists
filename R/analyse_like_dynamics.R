@@ -128,6 +128,7 @@ make_context_mapping <- function(streams_file, playlists_raw, rules, own_playlis
     GROUP BY ALL", streams_plays_sql(streams_file))))
   by_cell <- d
   if(!is.null(cells) && anyNA(d$cell)) stop("plays of users without a cell: the extract was not built for these users")
+  if(!is.null(cells)) d <- d[d$cell != excluded_cell, ]   # the mapping is defined on the plays of the samples' users
   # users are disjoint across cells: n_users adds up; the number of distinct ids does not (largest cell: a lower bound)
   d <- d %>% group_by(context_4, context_detail) %>%
     summarize(across(c(n_plays, n_users, n_like_clicks, n_context_id_missing, n_id_is_favourites, n_id_is_own_playlist), sum),

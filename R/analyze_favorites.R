@@ -478,13 +478,14 @@ streams_overview_table <- function(a, ctx){
 # samples (their own last plays differ by hours at most, and the export date is the same).
 subset_streams_overview <- function(streams_overview, cells){
   d <- in_cells(streams_overview$by_ctx, cells)
-  a <- tibble(window_start_ts = min(streams_overview$by_ctx$window_start_ts), window_end_ts = window_end_all(streams_overview), n_plays = sum(d$n_plays),
+  a <- tibble(window_start_ts = min(streams_overview$by_ctx$window_start_ts[streams_overview$by_ctx$cell != excluded_cell]), window_end_ts = window_end_all(streams_overview), n_plays = sum(d$n_plays),
               n_users = sum(in_cells(streams_overview$n_users, cells)$n_users), n_like_clicks = sum(d$n_like_clicks))
   streams_overview_table(a, d %>% group_by(context_4) %>% summarize(n = sum(n_plays), .groups = "drop"))
 }
 # End of the observation window: the last play of ALL users (the date of the data export, one date for every sample)
 window_end_all <- function(streams_overview){
-  e <- tapply(streams_overview$by_ctx$window_end_ts, streams_overview$by_ctx$cell, max)
+  o <- streams_overview$by_ctx[streams_overview$by_ctx$cell != excluded_cell, ]   # users of the samples only
+  e <- tapply(o$window_end_ts, o$cell, max)
   # one window for all is right only if every cell is observed to the same date
   if(diff(range(e)) > 7 * 86400) warning("the last play of the cells of users differs by more than a week: ",
                                          paste(names(e), format(as.POSIXct(e, origin = "1970-01-01", tz = "UTC"), "%Y-%m-%d"), collapse = ", "))

@@ -18,6 +18,8 @@ sample_params <- list(min_share_fr = 0.9,
                       sharing_var = "C_account_nUsers", single_user_values = "1")
 # Socio-demographic analyses (survey variables): out of the paper, not run since the December changes. They only
 # make sense for the samples with the survey (respondents, nonsharers).
+# Account types of the editorial file (R/analyse_editorial.R) whose owners are left out of the samples (curators' work accounts)
+editor_account_types <- c("deezer_editor_fr", "deezer_editor_other_country", "deezer_brand_account")
 use_socdem    <- FALSE
 s3_prefix     <- "attachments_playlists_pooled"   # one targets store (earlier stores: attachments_playlists_control, attachments_playlists)
 
@@ -241,10 +243,14 @@ global_targets <- list(
   # part- files, the same files as volume_play), declared sharing (survey), the samples they belong to and their cell
   tar_target(candidates,           make_candidates(volume_play_files$Key, sample_params, survey)),
   # ids only, the users of at least one sample: the stream extract and everything after it depend on it, not on the survey
-  tar_target(users_all,            make_all_users(candidates)),
+  tar_target(users_base,           make_all_users(candidates)),
   # user_ids: what the extract and the per-user tables depend on (a change of a declared number of users moves
   # users between cells, not in or out of the extract); user_cells: for the passes whose results are kept by cell
-  tar_target(user_ids,             dplyr::select(users_all, hashed_id)),
+  tar_target(user_ids,             dplyr::select(users_base, hashed_id)),
+  # Curators' work accounts (owners of playlists of Deezer editor or brand accounts) are in no sample: they keep
+  # their plays in the extract, in a cell of their own (R/make_data.R). users_all = users_base with that rule.
+  tar_target(excluded_users,       find_editor_accounts(playlists_raw_all, editorial_raw_file, editor_account_types)),
+  tar_target(users_all,            exclude_users(users_base, excluded_users)),
   tar_target(user_cells,           dplyr::select(users_all, hashed_id, cell)),
   # ISEI: frozen snapshot (make_isei_data() needs an interactive Google login).
   # Re-read every run (cheap); downstream only reruns if the snapshot changed.
@@ -514,7 +520,7 @@ sample_targets <- tar_map(
   values = sample_values, names = sample, unlist = FALSE,
   # Users ------
   st(users,                make_sample_users(users_all, sample)),
-  st(sample_candidates,    make_sample_candidates(candidates, sample)),
+  st(sample_candidates,    make_sample_candidates(candidates, sample, excluded_users)),
   st(user_groups,          make_user_groups(sample_candidates)),
   st(sample_numbers,       summarise_sample(sample_candidates, users, c(sample_params, list(sample = sample)))),
   st(cells,                sample_cells(sample, unique(users_all$cell)), format = "rds"),

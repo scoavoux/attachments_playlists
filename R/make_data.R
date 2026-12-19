@@ -28,9 +28,14 @@ make_survey_data <- function(){
 # country FR have >= 90% of FR plays).
 # CELLS: every user of at least one sample is in exactly one cell, named by the samples it belongs to: "c" (control
 # only), "r" (respondent with several declared users or no answer), "rn" (respondent, single user), "cr", "crn".
+# (And excluded_cell, "x", for the excluded users: in no sample.)
 # A sample is a union of cells (sample_cells()). The passes over the plays whose results are sums over users give
 # their results by cell (R/analyze_favorites.R, fr_bucket_loop()); a sample's result is the sum over its cells.
+# EXCLUDED: users who own a playlist of the editorial file under a Deezer editor or brand account (a work account
+# of the platform's curators, decided 2026-12-20; find_editor_accounts()). They stay in the stream extract, in the
+# cell excluded_cell, which belongs to no sample.
 group_key <- "records_w3/survey/RECORDS_hashed_user_group.parquet"
+excluded_cell <- "x"
 sample_names <- c("nonsharers", "respondents", "control")
 sample_letters <- c(control = "c", respondents = "r", nonsharers = "n")
 sample_uses_survey <- function(sample) sample %in% c("respondents", "nonsharers")
@@ -106,6 +111,28 @@ make_all_users <- function(candidates){
     arrange(hashed_id)
 }
 
+# Users who own at least one playlist listed in the editorial file (scraped from the public API, R/analyse_editorial.R)
+# under one of `account_types`: the work accounts of the platform's curators. Their plays are not those of an
+# ordinary user, and their playlists are editorial ones. A rule, not a list of ids: the repository is public.
+# Returns hashed_id and the number of such playlists (no title, no playlist id).
+find_editor_accounts <- function(playlists_raw, editorial_raw_file, account_types){
+  ed <- readr::read_csv(editorial_raw_file, show_col_types = FALSE, col_types = readr::cols(.default = "c")) %>%
+    filter(account_type %in% account_types) %>% transmute(pid = normid_r(id)) %>% filter(!is.na(pid)) %>% distinct()
+  out <- playlists_raw %>% transmute(hashed_id, pid = normid_r(playlist_id)) %>% distinct() %>%
+    semi_join(ed, by = "pid") %>% count(hashed_id, name = "n_playlists_editorial") %>% arrange(hashed_id)
+  message(sprintf("users owning playlists of Deezer editor or brand accounts (left out of the samples): %d (%d playlists)",
+                  nrow(out), sum(out$n_playlists_editorial)))
+  out
+}
+
+# users_base (make_all_users()) without the excluded users: they keep their row (they are in the stream extract),
+# belong to no sample and are in the cell excluded_cell (target `users_all`)
+exclude_users <- function(users_base, excluded){
+  out <- users_base$hashed_id %in% excluded$hashed_id
+  users_base %>% mutate(across(c(in_control, in_respondents, in_nonsharers), ~ .x & !out),
+                        cell = ifelse(out, excluded_cell, cell))
+}
+
 # The users of one sample (target `users_<sample>`), same columns as before the one-pass design
 make_sample_users <- function(users_all, sample){
   stopifnot(sample %in% sample_names)
@@ -117,11 +144,13 @@ make_sample_users <- function(users_all, sample){
 of_users <- function(d, users) d[d$hashed_id %in% users$hashed_id, , drop = FALSE]
 
 # The base of one sample (control group members, or respondents of the group file) with `kept`: the sample flow
-make_sample_candidates <- function(candidates, sample){
+# excluded: find_editor_accounts(); excluded_editor = would be in the sample but for that rule
+make_sample_candidates <- function(candidates, sample, excluded = NULL){
   stopifnot(sample %in% sample_names)
   base <- if(sample == "control") candidates$is_in_control_group %in% TRUE else candidates$is_respondent %in% TRUE
   d <- candidates[base, ]
-  d$kept <- d[[paste0("in_", sample)]]
+  d$excluded_editor <- d[[paste0("in_", sample)]] & d$hashed_id %in% excluded$hashed_id
+  d$kept <- d[[paste0("in_", sample)]] & !d$excluded_editor
   if(sample == "control") d <- mutate(d, in_survey = NA, account_users = replace(account_users, TRUE, NA), single_user = NA)
   d
 }
@@ -138,16 +167,17 @@ summarise_sample <- function(sample_candidates, users, params){
   base <- if(params$sample == "control") "Control group members" else "Respondents (group file)"
   out <- tibble(
     name = c("sample_n_base", "sample_n_base_respondents", "sample_n_base_control", "sample_n_base_no_plays",
-             "sample_n_base_below_fr_threshold", "sample_n_users", "sample_share_kept",
+             "sample_n_base_below_fr_threshold", "sample_n_excluded_editor_accounts", "sample_n_users", "sample_share_kept",
              "sample_min_share_fr", "sample_n_users_pay_offer", "sample_n_users_respondents", "sample_n_users_control"),
     value = c(nrow(sc), sum(sc$is_respondent %in% TRUE), sum(sc$is_in_control_group %in% TRUE), sum(is.na(sc$share_fr)),
-              sum(!is.na(sc$share_fr) & sc$share_fr < params$min_share_fr), nrow(users), nrow(users) / nrow(sc),
+              sum(!is.na(sc$share_fr) & sc$share_fr < params$min_share_fr), sum(sc$excluded_editor), nrow(users), nrow(users) / nrow(sc),
               params$min_share_fr, sum(users$pay_offer %in% TRUE), sum(users$is_respondent %in% TRUE), sum(users$is_in_control_group %in% TRUE)),
     description = c(str_glue("{base}"),
                     str_glue("{base} who are survey respondents (group file flag)"),
                     str_glue("{base} who are in the control group"),
                     str_glue("{base} with no listened play in the country files"),
                     str_glue("{base} with < {params$min_share_fr} of plays from France"),
+                    "Left out of the sample: owners of playlists of Deezer editor or brand accounts (curators' work accounts)",
                     str_glue("Users in the analysis sample ({params$sample})"),
                     str_glue("Share of the base kept in the analysis sample"),
                     "Threshold: minimum share of plays from France",
@@ -156,17 +186,18 @@ summarise_sample <- function(sample_candidates, users, params){
                     "Users in the sample who are in the control group"))
   if(sample_uses_survey(params$sample)){
     loc <- !is.na(sc$share_fr) & sc$share_fr >= params$min_share_fr
-    au <- table(sc$account_users[sc$in_survey & loc], useNA = "no")
+    ok <- !sc$excluded_editor       # the declared numbers of users are counted among the users kept
+    au <- table(sc$account_users[sc$in_survey & loc & ok], useNA = "no")
     out <- bind_rows(out, tibble(
       name = c("sample_n_base_in_survey", "sample_n_in_survey_located", "sample_n_in_survey_located_single_user",
                paste0("sample_n_in_survey_located_account_users_", c("1", "2", "3", "more_than_3"))),
-      value = c(sum(sc$in_survey), sum(sc$in_survey & loc), sum(sc$in_survey & loc & sc$single_user %in% TRUE),
+      value = c(sum(sc$in_survey), sum(sc$in_survey & loc), sum(sc$in_survey & loc & ok & sc$single_user %in% TRUE),
                 as.numeric(au[c("1", "2", "3", "more than 3")])),
       description = c("Respondents with a complete answer and survey country FR",
                       "... of whom located in France (share of plays)",
-                      "... of whom declaring a single user of the account",
+                      "... of whom declaring a single user of the account (editor accounts left out)",
                       paste0("Complete, located respondents declaring ", c("1 user", "2 users", "3 users", "more than 3 users"),
-                             " of the account"))))
+                             " of the account (editor accounts left out)"))))
   }
   out
 }
