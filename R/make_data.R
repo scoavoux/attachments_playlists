@@ -96,8 +96,9 @@ add_sample_membership <- function(d, sharing, params){
 }
 
 # All the users of at least one sample (target `users_all`): IDS ONLY (hashed_id, the flags of the group file,
-# pay_offer, plays, the samples and the cell). No survey variable: the stream extract and everything after it depend
-# on it. Survey variables come from `survey` or `user_groups`.
+# pay_offer, plays, the samples and the cell). The only survey information is membership of "nonsharers" (and so
+# the cell); the stream extract and the per-user tables depend on the ids alone (target `user_ids`). Other survey
+# variables come from `survey` or `user_groups`.
 make_all_users <- function(candidates){
   candidates %>% filter(!is.na(cell)) %>%
     select(hashed_id, is_respondent, is_in_control_group, pay_offer, n_plays_country, share_fr,

@@ -180,6 +180,8 @@ misc_headline <- function(headline_by_group){
 
 # Side by side: one row per number, one column per sample. numbers: named list (by sample) of misc_numbers tables.
 compare_samples <- function(numbers, filename = out_path("sample_comparison.csv")){
+  names(numbers) <- sub("^misc_numbers_", "", names(numbers))   # tar_combine() names them by target
+  if(!all(names(numbers) %in% sample_names) || anyDuplicated(names(numbers))) stop("numbers: one table per sample, named by sample")
   for(s in names(numbers)) if(anyDuplicated(numbers[[s]]$name)) stop("duplicated names in the numbers of ", s)
   wide <- purrr::imap(numbers, ~ .x %>% select(name, value, description) %>% mutate(sample = .y)) %>% bind_rows() %>%
     group_by(name) %>% mutate(description = first(description)) %>% ungroup() %>%

@@ -474,9 +474,11 @@ streams_overview_table <- function(a, ctx){
 }
 
 # The overview of one sample from the counts by cell. Users are disjoint across cells: n_users adds up.
+# The window (first and last play) is that of ALL users, as used by every censoring rule: one window for the three
+# samples (their own last plays differ by hours at most, and the export date is the same).
 subset_streams_overview <- function(streams_overview, cells){
   d <- in_cells(streams_overview$by_ctx, cells)
-  a <- tibble(window_start_ts = min(d$window_start_ts), window_end_ts = max(d$window_end_ts), n_plays = sum(d$n_plays),
+  a <- tibble(window_start_ts = min(streams_overview$by_ctx$window_start_ts), window_end_ts = window_end_all(streams_overview), n_plays = sum(d$n_plays),
               n_users = sum(in_cells(streams_overview$n_users, cells)$n_users), n_like_clicks = sum(d$n_like_clicks))
   streams_overview_table(a, d %>% group_by(context_4) %>% summarize(n = sum(n_plays), .groups = "drop"))
 }

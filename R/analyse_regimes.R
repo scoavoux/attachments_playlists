@@ -148,6 +148,9 @@ make_context_family_mapping <- function(context_mapping, params, filename = out_
            family_rule = str_glue("own id -> {family_if_own_id}; editorial id -> {family_if_editorial_id}; else -> {family_base}"))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(arrange(m, desc(n_plays)), filename)
+  # the counts by cell of users stay in the mapping's target: the family map must not change when users move
+  # between cells (the passes that read it would run again for nothing)
+  attr(m, "by_cell") <- NULL
   m
 }
 

@@ -145,7 +145,7 @@ stream_context_cols <- list(
 # insensitive, on the detailed context value; see assign_context_sources()).
 # context_4 = reco_algo / edito has priority over the algorithmic / editorial
 # rules. Own playlists and the favourites playlist are found by context_id.
-# CHECK output/context_detail_mapping.csv after the first run and adjust.
+# CHECK output/all/context_detail_mapping.csv after the first run and adjust.
 context_source_rules <- list(
   # Values checked 2026-11-18 on the distinct values of streams$context_type
   # (174 values; counts in notes/numbers_provenance.md §8). context_4 has
@@ -242,12 +242,15 @@ global_targets <- list(
   tar_target(candidates,           make_candidates(volume_play_files$Key, sample_params, survey)),
   # ids only, the users of at least one sample: the stream extract and everything after it depend on it, not on the survey
   tar_target(users_all,            make_all_users(candidates)),
+  # user_ids: what the extract and the per-user tables depend on (a change of a declared number of users moves
+  # users between cells, not in or out of the extract); user_cells: for the passes whose results are kept by cell
+  tar_target(user_ids,             dplyr::select(users_all, hashed_id)),
   tar_target(user_cells,           dplyr::select(users_all, hashed_id, cell)),
   # ISEI: frozen snapshot (make_isei_data() needs an interactive Google login).
   # Re-read every run (cheap); downstream only reruns if the snapshot changed.
   tar_target(isei,                 read_isei_snapshot(), cue = tar_cue(mode = "always")),
   # Liked songs etc.
-  tar_target(favorites,            make_favorites_data(users = users_all)),
+  tar_target(favorites,            make_favorites_data(users = user_ids)),
   tar_target(volume_play,          make_volume_play_data(volume_play_files$Key)),
 
   # ETags of the hand-made S3 inputs: the downloads below take it as an argument, so they rerun when S3 changes
@@ -264,7 +267,7 @@ global_targets <- list(
   tar_target(automatic_favourites_file, { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
                                                       temp_path("automatic_favourites_ids.csv")) },
                                     format = "file", repository = "local"),
-  tar_target(playlists_raw_all,    make_playlist_data(users = users_all, automatic_favourites_file)),
+  tar_target(playlists_raw_all,    make_playlist_data(users = user_ids, automatic_favourites_file)),
   # GPT-5.1 labels (legacy): listing (with ETags) re-run every time; used by the classifier diagnostics only.
   tar_target(playlists_annotation_data_files, list_playlists_annotation_data_files(),
              format = "rds", cue = tar_cue(mode = "always")),
@@ -279,9 +282,9 @@ global_targets <- list(
   tar_target(streams_schema,       make_streams_schema(streaming_data_files), format = "rds"),
   # One DuckDB pass over the 19 files on S3 -> plays of all users, with the
   # detailed context, on S3 (the target holds the address of the table)
-  tar_target(streams_file,         make_streams_file(streaming_data_files, users_all, streams_schema, stream_context_cols,
+  tar_target(streams_file,         make_streams_file(streaming_data_files, user_ids, streams_schema, stream_context_cols,
                                                      dir = file.path(s3_tables_dir, "streams")), format = "rds"),
-  tar_target(stream_users,         { streams_file; read_stream_users(streams_file$path %||% streams_file) }),
+  tar_target(stream_users,         { streams_file; read_stream_users(streams_file) }),
 
   # Likes: the favourites table (one row per user and song) and the plays not counted as listened that carry a
   # like click or concern a favourite (read by the like analyses only; notes/like_routes_plan.md section 8)
@@ -474,13 +477,13 @@ global_targets <- list(
   tar_target(check_fav_sources_out,   check_fav_sources(favorites, playlists_raw_all), repository = "local"),
   tar_target(check_missing_fav_out,   check_missing_fav_playlists(favorites, playlists_raw_all), repository = "local"),
   tar_target(check_click_sources_out, check_click_sources(streams_file, favorites, playlists_raw_all), repository = "local"),
-  tar_target(check_nonlistened_out,   check_nonlistened_plays(streaming_data_files, users_all, favorites), repository = "local")
+  tar_target(check_nonlistened_out,   check_nonlistened_plays(streaming_data_files, user_ids, favorites), repository = "local")
 )
 
 # Targets of one sample ------
 # st(): a target of a sample. Its command runs inside with_sample(), so the files it writes go to output/<sample>/.
 # In tar_map() below, `sample` becomes the sample's name and every name defined here gets the suffix _<sample>;
-# `frame_pi` and `frame_playlists` become the targets of the sample's frame (sample_values).
+# `frame_pi`, `frame_playlists` and `survey_s` become the targets of the sample's row in sample_values.
 st <- function(name, command, ...)
   tar_target_raw(deparse(substitute(name)), bquote(with_sample(sample, .(substitute(command)))), ...)
 
@@ -489,7 +492,9 @@ st <- function(name, command, ...)
 sample_values <- tibble::tibble(
   sample          = sample_names,                                                       # nonsharers, respondents, control
   frame_pi        = rlang::syms(c("dsl_pi_respondents", "no_frame", "no_frame")),
-  frame_playlists = rlang::syms(c("playlists_raw_respondents", "no_frame", "no_frame")))
+  frame_playlists = rlang::syms(c("playlists_raw_respondents", "no_frame", "no_frame")),
+  # the survey, for the samples that have one (the control group's targets do not depend on it)
+  survey_s        = rlang::syms(c("survey", "survey", "no_frame")))
 
 socdem_sample_targets <- if(use_socdem) list(
   st(gg_nopl_socdem_ridge,  plot_noplaylists_socdem(users_playlists), repository = "local", format = "file"),
@@ -516,7 +521,7 @@ sample_targets <- tar_map(
   st(playlists_raw,        of_users(playlists_raw_all, users)),
   st(playlists,            add_production_labels(annotation_production_labels, playlists_raw)),
   st(users_playlists,      make_users_playlists_data(users, playlists, isei, volume_play,
-                                                     survey = if(sample_uses_survey(sample)) survey else NULL)),
+                                                     survey = survey_s)),
   st(gg_noplaylists,       plot_noplaylists(users_playlists), repository = "local", format = "file"),
   st(gg_pl_annotations,    plot_pl_annotations(users_playlists), repository = "local", format = "file"),
 
@@ -579,8 +584,9 @@ sample_targets <- tar_map(
   # Share of plays by playlist type: own, friends' and editorial playlists, DSL-corrected (R/analyse_played_types.R).
   # dsl_pi: inclusion probabilities of the samples proportional to plays in this sample's plays; a subpopulation
   # sample uses its frame's (frame_pi)
-  st(dsl_pi,               compute_dsl_frame_pi(played_playlists, annotation_production_input, annotation_production_labels,
-                                                dsl_gold, dsl_sheets_by_sample[[sample]], sample),
+  st(dsl_pi,               if(!is.null(frame_pi)) NULL else   # a subpopulation sample has no probabilities of its own
+                             compute_dsl_frame_pi(played_playlists, annotation_production_input, annotation_production_labels,
+                                                  dsl_gold, dsl_sheets_by_sample[[sample]], sample),
                            format = "rds", repository = "local"),
   st(played_type_shares,   summarise_played_type_shares(played_playlists, annotation_production_input,
                                                         annotation_production_labels, dsl_gold,
@@ -655,7 +661,7 @@ sample_targets <- tar_map(
                                                        min_plays_liked = liked_listening_min_plays),
                            repository = "local"),
   # types of own playlists by declared number of users (NULL where no user declares several)
-  st(sharing_types,        if(sample_uses_survey(sample)) analyse_sharing_types(playlists, users, user_groups, survey) else NULL,
+  st(sharing_types,        if(is.null(survey_s)) NULL else analyse_sharing_types(playlists, users, user_groups, survey_s),
                            format = "rds", repository = "local"),
   socdem_sample_targets,
 
