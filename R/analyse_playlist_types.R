@@ -262,8 +262,10 @@ plot_liked_share_by_type <- function(liked_share, filename = out_path("playlist_
 #    that is neither the user's nor a scraped editorial playlist; see
 #    R/analyse_regimes.R, rule d), as in the regimes analysis.
 # Only aggregates by public playlist id leave the bucket loop.
+# With `cells`: `other` keeps the cell and n_plays_total is a table by cell (subset_played_playlists() gives a
+# sample's object).
 make_played_playlists <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file,
-                                  user_subset = NULL){
+                                  user_subset = NULL, cells = NULL){
   setup0 <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
   setup <- function(con){
     setup0(con)
@@ -271,7 +273,7 @@ make_played_playlists <- function(streams_file, context_family_map, playlists_ra
                               distinct(context_4, context_detail))
     DBI::dbExecute(con, "CREATE TEMP TABLE plctx AS SELECT * FROM plctx_r")
   }
-  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, cells = cells,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup, annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){
@@ -291,12 +293,26 @@ make_played_playlists <- function(streams_file, context_family_map, playlists_ra
         GROUP BY s.context_id"),
       total = q("SELECT CAST(count(*) AS DOUBLE) AS n_plays FROM s"))
   })
+  if(!is.null(cells))
+    return(list(own = bind_rows(purrr::map(res, "own")),
+                other = bind_cells(res, "other") %>% group_by(cell, pid) %>%
+                  summarize(n_plays = sum(n_plays), n_users = sum(n_users),
+                            is_editorial_scraped = any(is_editorial_scraped), .groups = "drop"),
+                n_plays_total = bind_cells(res, "total") %>% group_by(cell) %>% summarize(n_plays = sum(n_plays), .groups = "drop")))
   list(own = bind_rows(purrr::map(res, "own")),
        # users are disjoint across buckets, so n_users adds up
        other = bind_rows(purrr::map(res, "other")) %>% group_by(pid) %>%
          summarize(n_plays = sum(n_plays), n_users = sum(n_users),
                    is_editorial_scraped = any(is_editorial_scraped), .groups = "drop"),
        n_plays_total = sum(purrr::map_dbl(res, ~sum(.x$total$n_plays))))
+}
+# users: the users of the sample (hashed_id); cells: its cells. Users are disjoint across cells, so n_users adds up.
+subset_played_playlists <- function(played_playlists, users, cells){
+  list(own = of_users(played_playlists$own, users),
+       other = in_cells(played_playlists$other, cells) %>% group_by(pid) %>%
+         summarize(n_plays = sum(n_plays), n_users = sum(n_users),
+                   is_editorial_scraped = any(is_editorial_scraped), .groups = "drop"),
+       n_plays_total = sum(in_cells(played_playlists$n_plays_total, cells)$n_plays))
 }
 
 # How much of playlist listening we can type today, and how many playlist ids

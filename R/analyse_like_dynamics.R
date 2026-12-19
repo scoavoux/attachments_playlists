@@ -101,14 +101,20 @@ normid_r <- function(x){
 # make_context_family_mapping() (R/analyse_regimes.R), which adds the
 # three-way family (archive / catalogue / delegated / other) of each pair; it
 # is written here only if a filename is given.
+# With `cells` (hashed_id, cell: every user of the extract): the counts are also kept by cell (attribute
+# "by_cell"). The mapping itself (source of each pair, detailed contexts kept as such) is ONE definition, made on
+# the plays of all users; subset_context_mapping() gives the same mapping with the counts of one sample.
 make_context_mapping <- function(streams_file, playlists_raw, rules, own_playlist_detail_pattern = NULL,
-                                 max_levels = 40L, filename = NULL){
+                                 max_levels = 40L, filename = NULL, cells = NULL){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   set_s3_options(con)
   duckdb::duckdb_register(con, "ownpl", user_playlist_ids(playlists_raw))
+  duckdb::duckdb_register(con, "cells_r", if(is.null(cells)) tibble::tibble(hashed_id = character(), cell = character()) else
+    tibble::tibble(hashed_id = cells$hashed_id, cell = as.character(cells$cell)))
+  DBI::dbExecute(con, "CREATE TEMP TABLE uc AS SELECT * FROM cells_r")
   d <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
-    SELECT coalesce(s.context_4, 'NA') AS context_4, coalesce(s.context_detail, 'NA') AS context_detail,
+    SELECT uc.cell, coalesce(s.context_4, 'NA') AS context_4, coalesce(s.context_detail, 'NA') AS context_detail,
       CAST(count(*) AS DOUBLE) AS n_plays,
       CAST(count(DISTINCT s.hashed_id) AS DOUBLE) AS n_users,
       CAST(sum(s.click_loved) AS DOUBLE) AS n_like_clicks,
@@ -118,13 +124,33 @@ make_context_mapping <- function(streams_file, playlists_raw, rules, own_playlis
       CAST(count(*) FILTER (WHERE NOT o.is_fav) AS DOUBLE) AS n_id_is_own_playlist
     FROM %s s
     LEFT JOIN ownpl o ON s.hashed_id = o.hashed_id AND s.context_id = o.pid
+    LEFT JOIN uc ON s.hashed_id = uc.hashed_id
     GROUP BY ALL", streams_plays_sql(streams_file))))
+  by_cell <- d
+  if(!is.null(cells) && anyNA(d$cell)) stop("plays of users without a cell: the extract was not built for these users")
+  # users are disjoint across cells: n_users adds up; the number of distinct ids does not (largest cell: a lower bound)
+  d <- d %>% group_by(context_4, context_detail) %>%
+    summarize(across(c(n_plays, n_users, n_like_clicks, n_context_id_missing, n_id_is_favourites, n_id_is_own_playlist), sum),
+              n_distinct_context_id = max(n_distinct_context_id), .groups = "drop")
   m <- assign_context_sources(d, rules, own_playlist_detail_pattern, max_levels)
+  if(!is.null(cells)) attr(m, "by_cell") <- by_cell
   if(!is.null(filename)){
     dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
     write_csv(arrange(m, desc(n_plays)), filename)
   }
   m
+}
+
+# The mapping with the counts of the cells given: same sources and same lumped contexts as the mapping of all users,
+# pairs without a play in these cells left out.
+subset_context_mapping <- function(context_mapping, cells){
+  d <- in_cells(attr(context_mapping, "by_cell"), cells) %>% group_by(context_4, context_detail) %>%
+    summarize(across(c(n_plays, n_users, n_like_clicks, n_context_id_missing, n_id_is_favourites, n_id_is_own_playlist), sum),
+              n_distinct_context_id = max(n_distinct_context_id), .groups = "drop")
+  def <- tibble::as_tibble(context_mapping) %>% select(context_4, context_detail, source_base, own_playlist_allowed, detail_lumped)
+  m <- d %>% inner_join(def, by = c("context_4", "context_detail")) %>% mutate(share_plays = n_plays / sum(n_plays))
+  if(nrow(m) != nrow(d)) stop("contexts of the cells are missing from the mapping")
+  m[, intersect(names(context_mapping), names(m))]
 }
 
 # Base source of (context_4, context_detail) pairs from the rules (named list
@@ -199,7 +225,7 @@ assign_context_sources <- function(d, rules, own_playlist_detail_pattern = NULL,
 make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, editorial_raw_file, window_end,
                                horizons_months = c(6, 12), max_rank = 20L,
                                user_subset = NULL, nonlistened_file = NULL, favourite_songs = NULL,
-                               like_routes_file = NULL){
+                               like_routes_file = NULL, cells = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   variants <- c(list(none = NULL), as.list(setNames(hz, paste0("fixed_horizon_", names(hz), "m"))))
@@ -223,7 +249,7 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
         GROUP BY uid.uid, r.song_id", like_routes_file))
     }
   }
-  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, cells = cells,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup,
                         annotate_sql = ctx_family_annotate_sql,
@@ -302,13 +328,23 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
     DBI::dbExecute(con, "DROP TABLE IF EXISTS p; DROP TABLE IF EXISTS pl;")
     list(plays = bind_rows(purrr::map(out, "plays")), pairs = bind_rows(purrr::map(out, "pairs")))
   })
-  plays <- bind_rows(purrr::map(res, "plays")) %>%
-    group_by(variant, rank_k, like_group, phase, nl, in_fav, other_place, context_4, detail, source) %>%
+  # (with `cells`: the two tables keep the cell; subset_like_dynamics() gives a sample's tables)
+  plays <- bind_cells(res, "plays") %>%
+    group_by(across(any_of("cell")), variant, rank_k, like_group, phase, nl, in_fav, other_place, context_4, detail, source) %>%
     summarize(n_plays = sum(n_plays), .groups = "drop")
-  pairs <- bind_rows(purrr::map(res, "pairs")) %>%
-    group_by(variant, like_group, in_fav, other_place, n_plays_pair) %>%
+  pairs <- bind_cells(res, "pairs") %>%
+    group_by(across(any_of("cell")), variant, like_group, in_fav, other_place, n_plays_pair) %>%
     summarize(n_pairs = sum(n_pairs), .groups = "drop")
   list(plays = as_tibble(plays), pairs = as_tibble(pairs), max_rank = max_rank)
+}
+subset_like_dynamics <- function(like_dynamics, cells){
+  list(plays = in_cells(like_dynamics$plays, cells) %>%
+         group_by(variant, rank_k, like_group, phase, nl, in_fav, other_place, context_4, detail, source) %>%
+         summarize(n_plays = sum(n_plays), .groups = "drop"),
+       pairs = in_cells(like_dynamics$pairs, cells) %>%
+         group_by(variant, like_group, in_fav, other_place, n_plays_pair) %>%
+         summarize(n_pairs = sum(n_pairs), .groups = "drop"),
+       max_rank = like_dynamics$max_rank)
 }
 
 # The like dynamics tables as the summaries read them, under one treatment of the other likes (songs of the
@@ -858,6 +894,13 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
   # uid is bucket-local but unique over the whole run (fr_bucket_loop numbers
   # all users once); no hashed_id leaves DuckDB.
   list(users = as_tibble(bind_rows(res)))
+}
+
+# The rows of the users of a sample (liked_listening holds the uid of the stream extract, not the hashed_id).
+# stream_users: hashed_id and uid of the extract (read_stream_users()).
+subset_liked_listening <- function(liked_listening, stream_users, users){
+  ids <- stream_users$uid[stream_users$hashed_id %in% users$hashed_id]
+  list(users = liked_listening$users[liked_listening$users$uid %in% ids, , drop = FALSE])
 }
 
 # Summary across users. Per-user shares are computed for users with at least

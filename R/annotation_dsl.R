@@ -186,13 +186,13 @@ dsl_gold_in_pop <- function(dsl_gold, pop, sheets, pi = NULL){
     # label there): they are outside this subpopulation too, and are dropped as in the frame's own estimate
     n0 <- nrow(g)
     # the frame's file must know every sheet that has hand codes, with the number of coded playlists it was solved
-    # for: else it is older than the codes (the frame's sample has to run again up to dsl_frame_pi_file)
+    # for: else it is older than the codes (cannot happen inside one pipeline run: dsl_pi_<frame> depends on the codes)
     for(sh in unique(g$sheet)){
       fs <- filter(pi, sheet == sh)
-      if(!nrow(fs)) stop("the frame's inclusion probabilities have no row for sheet ", sh, ", which has hand codes: run the frame's sample again up to dsl_frame_pi_file")
+      if(!nrow(fs)) stop("the frame's inclusion probabilities have no row for sheet ", sh, ", which has hand codes: rebuild the target dsl_pi_<frame sample>")
       if("n_gold_sheet" %in% names(fs) && fs$n_gold_sheet[1] != n_distinct(g$playlist_id[g$sheet == sh]))
         stop("the frame's inclusion probabilities were computed for ", fs$n_gold_sheet[1], " coded playlists of sheet ", sh,
-             " and there are ", n_distinct(g$playlist_id[g$sheet == sh]), " now: run the frame's sample again up to dsl_frame_pi_file")
+             " and there are ", n_distinct(g$playlist_id[g$sheet == sh]), " now: rebuild the target dsl_pi_<frame sample>")
     }
     g <- g |> select(-pi) |> inner_join(pi |> filter(sheet %in% sheets) |> distinct(sheet, playlist_id, pi),
                                           by = c("sheet", "playlist_id"), relationship = "many-to-one")
@@ -234,11 +234,10 @@ dsl_playlist_shares <- function(playlists, dsl_gold, sheets = "personal_ctl"){
 
 # Inclusion probabilities of the drawn playlists of the samples proportional to plays, in THIS sample's population
 # (the frame of the draw, or its approximation by today's plays): one row per sheet and drawn playlist of the
-# population (sheet, playlist_id, pi, frame). Written to S3 for the samples that are subpopulations of this one
-# (non-sharers read the respondents' file): there, pi must be the frame's, not one recomputed from their own plays.
-write_dsl_frame_pi <- function(played_playlists, production_input_file, production_labels, dsl_gold, sheets, sample,
-                               dest = out_path("dsl_frame_pi.csv"),
-                               key = paste0(annotation_s3_folder, "/dsl_frame_pi/dsl_frame_pi_", sample, ".csv")){
+# population (sheet, playlist_id, pi, frame, pi_source, n_gold_sheet). The samples that are subpopulations of this
+# one (non-sharers among respondents) take this table as their frame's probabilities: there, pi must be the
+# frame's, not one recomputed from their own plays.
+compute_dsl_frame_pi <- function(played_playlists, production_input_file, production_labels, dsl_gold, sheets, sample){
   pops <- played_type_populations(played_playlists, production_input_file, production_labels)
   out <- purrr::map(c("friends", "editorial"), function(src){
     g <- dsl_gold_in_pop(dsl_gold, pops[[src]], sheets[[src]])
@@ -247,26 +246,11 @@ write_dsl_frame_pi <- function(played_playlists, production_input_file, producti
       pi <- dsl_inclusion(pops[[src]]$d, nrow(g))
       g$pi <- pi[match(g$playlist_id, pops[[src]]$playlist_id)]
     }
-    # n_gold_sheet: coded playlists of the sheet in the hand codes when this was written (checked by the reader)
+    # n_gold_sheet: coded playlists of the sheet in the hand codes when this was computed (checked by the reader)
     ng <- dsl_gold |> filter(sheet %in% sheets[[src]]) |> group_by(sheet) |> summarise(n_gold_sheet = n_distinct(playlist_id))
     g |> transmute(sheet, playlist_id, pi, frame = sample, pi_source = attr(g, "pi_source")) |> left_join(ng, by = "sheet")
   }) |> bind_rows()
   if(is.null(out) || !nrow(out)) out <- tibble(sheet = character(), playlist_id = character(), pi = numeric(),
                                                frame = character(), pi_source = character(), n_gold_sheet = integer())
-  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
-  write_csv(out, dest)
-  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
-  dest
-}
-
-# The frame's file for a subpopulation sample (NULL when the sample is its own frame). Stops if the frame's store
-# has not written it yet: run the frame's sample first, at least up to dsl_frame_pi_file.
-read_dsl_frame_pi <- function(frame_sample, dest = temp_path("dsl_frame_pi_parent.csv")){
-  key <- paste0(annotation_s3_folder, "/dsl_frame_pi/dsl_frame_pi_", frame_sample, ".csv")
-  if(!s3_exists(key)) stop("no inclusion probabilities of the frame on S3 (", key, "): run the '", frame_sample,
-                           "' sample up to dsl_frame_pi_file first")
-  d <- read_csv(fetch_s3_file(key, dest), col_types = cols(sheet = "c", playlist_id = "c", pi = "d", frame = "c",
-                                                           pi_source = "c", n_gold_sheet = "i"))
-  attr(d, "etag") <- list_s3_objects(key)$ETag[1]
-  d
+  out
 }

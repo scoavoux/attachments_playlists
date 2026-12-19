@@ -1,16 +1,15 @@
-# Playlists the users of a sample play music from whose title and tracklist we do not have.
-# Run on the SERVER from code/, after tar_make() has built streams_file for that sample (never on the laptop):
-#   Rscript scripts/list_missing_played_playlists.R <sample: control | respondents | nonsharers>
-# The users are those of the sample's stream extract (its users.parquet), so the sample's rules are those of the
-# pipeline. "respondents" covers "nonsharers" (a subset): run it for "respondents" only.
-# Prints AGGREGATES ONLY. Uploads to s3://scoavoux/records_w3/playlists_played/missing_ids_<sample>.csv:
-#   playlist_id, n_plays, n_users (no user ids), most played first. Playlists already fetched for another sample
-#   are still listed: the fetch script skips the ids of its output file (its checkpoint), so fetch into the same file.
+# Playlists the users play music from whose title and tracklist we do not have.
+# Run on the SERVER from code/, after tar_make(streams_file) (never on the laptop):
+#   Rscript scripts/list_missing_played_playlists.R
+# The users are those of the stream extract (its users.parquet): ALL the users of the three samples (one extract
+# since 2026-12-19), so one run and one fetch cover every sample.
+# Prints AGGREGATES ONLY. Uploads to s3://scoavoux/records_w3/playlists_played/missing_ids_all.csv:
+#   playlist_id, n_plays, n_users (no user ids), most played first. Playlists already fetched earlier (for the
+#   control group) are still listed: the fetch script skips the ids of its output file (its checkpoint), so fetch
+#   into the same file.
 # The Deezer API fetch then runs from that file (scripts/fetch_deezer_playlists.py).
 # "Played from": listened songs from 2018 to the end of the analysis window (May 2023) whose detailed context is a
-# playlist context. Reads the table of the target streams_file (R/s3_tables.R): the same 19 part- files as the analysis, already filtered to
-# listened songs since 2018 and to the sampled users. (Until 2026-12-12 this read the 2023-24 stream_with_context
-# files, which the analysis excludes.)
+# playlist context. Reads the table of the target streams_file (R/s3_tables.R).
 # "Missing": the id is not in the users' playlists file, which already holds titles and tracks.
 source("R/common_functions.R")
 source("R/s3_tables.R")
@@ -58,11 +57,8 @@ summarise_missing <- function(res){
 if(!exists("TEST_RUN")){
   con <- duck_connect(memory_limit = "12GB", threads = 8L)
   set_s3_options(con)
-  smp <- commandArgs(trailingOnly = TRUE)[1]
-  prefixes <- c(control = "attachments_playlists_control", respondents = "attachments_playlists",
-                nonsharers = "attachments_playlists_nonsharers")   # as sample_s3_prefixes in _targets.R
-  if(is.na(smp) || !smp %in% names(prefixes)) stop("give the sample: control, respondents or nonsharers")
-  ctx_dir <- sprintf("s3://scoavoux/%s/tables/streams", prefixes[[smp]])
+  smp <- "all"
+  ctx_dir <- "s3://scoavoux/attachments_playlists_pooled/tables/streams"   # s3_tables_dir in _targets.R
   res <- list_played_playlists(con, ctx_dir,
     s3_uri("records_w3/playlists_data/RECORDS_hashed_user_playlists.parquet"))
   dbDisconnect(con, shutdown = TRUE)

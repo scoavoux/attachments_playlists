@@ -116,6 +116,13 @@ streams_buckets <- function(con, dir){
   DBI::dbGetQuery(con, sprintf("SELECT DISTINCT CAST(bucket AS INTEGER) AS b FROM %s ORDER BY b", streams_users_sql(dir)))$b
 }
 
+# hashed_id, uid and bucket of the users of the extract
+read_stream_users <- function(streams_file){
+  con <- duck_connect(); on.exit(DBI::dbDisconnect(con, shutdown = TRUE)); set_s3_options(con)
+  tibble::as_tibble(DBI::dbGetQuery(con, sprintf("SELECT hashed_id, CAST(uid AS INTEGER) AS uid, CAST(bucket AS INTEGER) AS bucket FROM %s",
+                                                 streams_users_sql(streams_file))))
+}
+
 # Favourites of the sample users ------
 # One row per user and song of the favourites table (the reference source of the likes, decided 2026-12-18 after
 # check_fav_sources(): the Favourites playlist holds the same songs to 99.4% and only gives the order).

@@ -14,21 +14,31 @@ make_survey_data <- function(){
 }
 
 
-# Analysis sample ------
-# Three samples (params$sample), built the same way and each with its own targets project (store, output folder):
+# Analysis samples ------
+# Three samples, built the same way, computed in ONE pipeline run (decision 2026-12-19: one extract and one set of
+# passes over the plays for all users; each sample is a filter on the results):
+#   "nonsharers"   MAIN sample since 2026-12-18 (notes/sample_switch_plan.md): the respondents who declare a single
+#                  user of their account (params$single_user_values of the survey variable params$sharing_var)
+#   "respondents"  the survey respondents (complete answers, survey country FR)
 #   "control"      the control group (flag is_in_control_group of the group file): users drawn among the users
 #                  solicited for the survey, not surveyed. Main sample from 2026-11-30 to 2026-12-18; now the
 #                  appendix on selection. Members who are also respondents are kept.
-#   "respondents"  the survey respondents (complete answers, survey country FR)
-#   "nonsharers"   the respondents who declare a single user of their account (params$single_user_values of the
-#                  survey variable params$sharing_var): the MAIN sample since 2026-12-18 (notes/sample_switch_plan.md)
 # For the three, "located in France" = share of plays with country = 'FR' >= params$min_share_fr in the
 # streams_short part- files (calibration 2026-11-30, scripts/control_group_audit.R: 99.6% of respondents with survey
-# country FR have >= 90% of FR plays). Until 2026-12-18 the respondents' sample was the survey as it is, without
-# this rule, and `users` held every survey variable (so that any change to one rebuilt the stream extract).
+# country FR have >= 90% of FR plays).
+# CELLS: every user of at least one sample is in exactly one cell, named by the samples it belongs to: "c" (control
+# only), "r" (respondent with several declared users or no answer), "rn" (respondent, single user), "cr", "crn".
+# A sample is a union of cells (sample_cells()). The passes over the plays whose results are sums over users give
+# their results by cell (R/analyze_favorites.R, fr_bucket_loop()); a sample's result is the sum over its cells.
 group_key <- "records_w3/survey/RECORDS_hashed_user_group.parquet"
-sample_names <- c("control", "respondents", "nonsharers")
+sample_names <- c("nonsharers", "respondents", "control")
+sample_letters <- c(control = "c", respondents = "r", nonsharers = "n")
 sample_uses_survey <- function(sample) sample %in% c("respondents", "nonsharers")
+# cells of a sample, among the cells given
+sample_cells <- function(sample, cells = c("c", "r", "rn", "cr", "crn")){
+  stopifnot(sample %in% sample_names)
+  unique(cells[grepl(sample_letters[[sample]], cells, fixed = TRUE)])
+}
 
 # Declared number of users of the account, from the survey (one row per respondent of `survey`):
 # account_users (ordered: 1 < 2 < 3 < more than 3; NA when the answer is empty) and single_user.
@@ -43,19 +53,18 @@ make_survey_sharing <- function(survey, params){
          single_user = !is.na(v) & v %in% params$single_user_values)
 }
 
-# One row per member of the sample's base in the group file (control group members, or respondents): is_respondent,
+# One row per member of the group file who is in the control group or a respondent: is_respondent,
 # is_in_control_group, pay_offer, number of listened plays and share of them from France in `country_files` (NA if
-# the user has no play there), in_survey (complete answer, survey country FR), account_users and single_user (NA
-# outside the survey), and `kept` = in the analysis sample.
-make_sample_candidates <- function(country_files, params, survey = NULL){
-  stopifnot(params$sample %in% sample_names)
-  base <- if(params$sample == "control") "is_in_control_group" else "is_respondent"
+# the user has no play there), located (the France rule), in_survey (complete answer, survey country FR),
+# account_users and single_user (NA outside the survey), membership of each sample (in_control, in_respondents,
+# in_nonsharers) and cell (NA for a member of no sample).
+make_candidates <- function(country_files, params, survey){
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   sql <- sprintf("
     WITH ctl AS (
       SELECT hashed_id, is_respondent, is_in_control_group, pay_offer
-      FROM read_parquet('%s') WHERE %s),
+      FROM read_parquet('%s') WHERE is_in_control_group OR is_respondent),
     fr AS (
       SELECT hashed_id, count(*) AS n_plays_country,
              avg(CASE WHEN country = 'FR' THEN 1.0 ELSE 0.0 END) AS share_fr
@@ -63,38 +72,57 @@ make_sample_candidates <- function(country_files, params, survey = NULL){
       WHERE is_listened = 1 AND hashed_id IN (SELECT hashed_id FROM ctl)
       GROUP BY hashed_id)
     SELECT ctl.*, CAST(fr.n_plays_country AS INTEGER) AS n_plays_country, fr.share_fr
-    FROM ctl LEFT JOIN fr USING (hashed_id)", s3_uri(group_key), base, sql_file_list(country_files))
+    FROM ctl LEFT JOIN fr USING (hashed_id)", s3_uri(group_key), sql_file_list(country_files))
   d <- tibble::as_tibble(DBI::dbGetQuery(con, sql))
-  if(anyDuplicated(d$hashed_id)) stop("a user is on two rows of the group file")
-  located <- !is.na(d$share_fr) & d$share_fr >= params$min_share_fr
-  if(!sample_uses_survey(params$sample))
-    return(mutate(d, in_survey = NA, account_users = factor(NA, levels = c("1", "2", "3", "more than 3"), ordered = TRUE),
-                  single_user = NA, kept = located))
-  if(is.null(survey)) stop("the sample '", params$sample, "' needs the survey")
-  sh <- make_survey_sharing(survey, params)
-  if(anyDuplicated(sh$hashed_id)) stop("a respondent is on two rows of the survey")
-  miss <- setdiff(sh$hashed_id, d$hashed_id)
-  if(length(miss)) warning(length(miss), " survey respondents are not flagged is_respondent in the group file: left out")
-  d <- d %>% left_join(sh, by = "hashed_id") %>% mutate(in_survey = hashed_id %in% sh$hashed_id)
-  kept <- located & d$in_survey
-  if(params$sample == "nonsharers") kept <- kept & d$single_user %in% TRUE
-  mutate(d, kept = kept)
+  add_sample_membership(d, make_survey_sharing(survey, params), params)
 }
 
-# The analysis sample (target `users`): one row per kept user, IDS ONLY (hashed_id, is_respondent,
-# is_in_control_group, pay_offer, n_plays_country, share_fr), for the three samples. No survey variable: the stream
-# extract and everything after it depend on `users`. Survey variables come from `survey` or `user_groups`.
-make_sample_users <- function(sample_candidates){
-  sample_candidates %>% filter(kept) %>%
-    select(hashed_id, is_respondent, is_in_control_group, pay_offer, n_plays_country, share_fr) %>%
+# (separate from the query so that it can be tested on made-up rows)
+add_sample_membership <- function(d, sharing, params){
+  if(anyDuplicated(d$hashed_id)) stop("a user is on two rows of the group file")
+  if(anyDuplicated(sharing$hashed_id)) stop("a respondent is on two rows of the survey")
+  miss <- setdiff(sharing$hashed_id, d$hashed_id[d$is_respondent %in% TRUE])
+  if(length(miss)) warning(length(miss), " survey respondents are not flagged is_respondent in the group file: left out")
+  d %>% left_join(sharing, by = "hashed_id") %>%
+    mutate(located = !is.na(share_fr) & share_fr >= params$min_share_fr,
+           in_survey = is_respondent %in% TRUE & hashed_id %in% sharing$hashed_id,
+           # the survey variables of a control member who did not answer (or is not flagged respondent) are NA
+           account_users = replace(account_users, !in_survey, NA), single_user = ifelse(in_survey, single_user, NA),
+           in_control = is_in_control_group %in% TRUE & located,
+           in_respondents = in_survey & located,
+           in_nonsharers = in_respondents & single_user %in% TRUE,
+           cell = paste0(ifelse(in_control, "c", ""), ifelse(in_respondents, "r", ""), ifelse(in_nonsharers, "n", "")),
+           cell = ifelse(cell == "", NA_character_, cell))
+}
+
+# All the users of at least one sample (target `users_all`): IDS ONLY (hashed_id, the flags of the group file,
+# pay_offer, plays, the samples and the cell). No survey variable: the stream extract and everything after it depend
+# on it. Survey variables come from `survey` or `user_groups`.
+make_all_users <- function(candidates){
+  candidates %>% filter(!is.na(cell)) %>%
+    select(hashed_id, is_respondent, is_in_control_group, pay_offer, n_plays_country, share_fr,
+           in_control, in_respondents, in_nonsharers, cell) %>%
     arrange(hashed_id)
 }
 
-# Users of the frame sample of a subpopulation sample (non-sharers: all the respondents of the "respondents" sample),
-# built from the same candidates with the frame's rule. NULL when the sample is its own frame.
-make_frame_users <- function(sample_candidates, params){
-  if(params$sample != "nonsharers") return(NULL)
-  sample_candidates %>% filter(in_survey, !is.na(share_fr), share_fr >= params$min_share_fr) %>% select(hashed_id) %>% arrange(hashed_id)
+# The users of one sample (target `users_<sample>`), same columns as before the one-pass design
+make_sample_users <- function(users_all, sample){
+  stopifnot(sample %in% sample_names)
+  users_all[users_all[[paste0("in_", sample)]], ] %>%
+    select(hashed_id, is_respondent, is_in_control_group, pay_offer, n_plays_country, share_fr) %>% arrange(hashed_id)
+}
+
+# The rows of any table with a hashed_id that belong to the users given (per-user tables computed once for all users)
+of_users <- function(d, users) d[d$hashed_id %in% users$hashed_id, , drop = FALSE]
+
+# The base of one sample (control group members, or respondents of the group file) with `kept`: the sample flow
+make_sample_candidates <- function(candidates, sample){
+  stopifnot(sample %in% sample_names)
+  base <- if(sample == "control") candidates$is_in_control_group %in% TRUE else candidates$is_respondent %in% TRUE
+  d <- candidates[base, ]
+  d$kept <- d[[paste0("in_", sample)]]
+  if(sample == "control") d <- mutate(d, in_survey = NA, account_users = replace(account_users, TRUE, NA), single_user = NA)
+  d
 }
 
 # Declared sharing of the users of the sample (target `user_groups`): hashed_id, account_users, single_user.

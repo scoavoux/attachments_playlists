@@ -168,9 +168,15 @@ fr_kept_sql <- function(logic = c("fixed", "old")){
 #    the plays kept by the left-censoring rule are untouched: these rows are moments of a like, never plays.
 #    Without the argument `xs` is empty. fr_like_rows_sql() gives the rows of an analysis: plays kept + these clicks.
 #  - favourite_songs (make_favourite_songs()): table `fav` (uid, song_id BIGINT), the favourites of the users.
+# cells: NULL, or a table (hashed_id, cell) giving a cell to EVERY user of the extract (R/make_data.R). `fun` is then
+# run once per bucket and cell, on the tables s, uf, xs and xb cut down to the users of the cell: its results are
+# exactly those of a run on these users alone. The result is a flat list over (bucket, cell), each element with the
+# attributes "bucket" and "cell". For the functions whose results are sums over users: they keep the cell in their
+# output, and a sample's result is the sum over its cells (the subset_*() functions). Users are disjoint across
+# buckets, so whatever a function adds up across buckets it can add up across cells.
 fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
                            extra_cols = character(), setup = NULL, annotate_sql = NULL,
-                           nonlistened_file = NULL, favourite_songs = NULL){
+                           nonlistened_file = NULL, favourite_songs = NULL, cells = NULL){
   # Low budget: this runs on a 14 GB laptop with ~3 GB free; DuckDB spills
   # the window sorts to temp_directory.
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
@@ -184,6 +190,14 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
   DBI::dbExecute(con, sprintf("
     CREATE TEMP TABLE uid AS
     SELECT hashed_id, CAST(uid AS INTEGER) AS uid FROM %s %s", streams_users_sql(streams_file), subset_sql))
+  if(!is.null(cells)){
+    if(anyDuplicated(cells$hashed_id) || anyNA(cells$cell)) stop("cells: one row per user and no missing cell")
+    duckdb::duckdb_register(con, "cells_r", tibble::tibble(hashed_id = cells$hashed_id, cell = as.character(cells$cell)))
+    DBI::dbExecute(con, "CREATE TEMP TABLE uid_cell AS SELECT uid.uid, c.cell FROM uid LEFT JOIN cells_r c USING (hashed_id)")
+    duckdb::duckdb_unregister(con, "cells_r")
+    if(DBI::dbGetQuery(con, "SELECT count(*) AS n FROM uid_cell WHERE cell IS NULL")$n > 0)
+      stop("users of the stream extract have no cell: the extract was not built for these users")
+  }
   if(!is.null(favourite_songs)){
     duckdb::duckdb_register(con, "fav_r", favourite_songs)
     DBI::dbExecute(con, "CREATE TEMP TABLE fav AS
@@ -194,13 +208,14 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
   kept <- fr_kept_sql(logic)
   cols <- paste0("s.", c("ts_listen", "song_id", "click_loved", "context_4", extra_cols), collapse = ", ")
   buckets <- streams_buckets(con, streams_file)
-  out <- vector("list", length(buckets))
+  out <- list()
   # timing log (output/<sample>/timing_log.csv): seconds to load each bucket and to run the caller's queries on it
   caller <- tryCatch(as.character(sys.call(-1)[[1]])[1], error = function(e) NA_character_)
   for(i in seq_along(buckets)){
     b <- buckets[i]
     t_load <- Sys.time()
     DBI::dbExecute(con, "DROP TABLE IF EXISTS s; DROP TABLE IF EXISTS s0; DROP TABLE IF EXISTS uf; DROP TABLE IF EXISTS xs;")
+    for(tb in c("s", "uf", "xs", "xb")) DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s_all", tb))
     DBI::dbExecute(con, sprintf("
       CREATE TEMP TABLE %s AS
       SELECT uid.uid, %s
@@ -242,31 +257,70 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
     DBI::dbExecute(con, "CREATE TEMP TABLE xb AS
       SELECT DISTINCT x.uid, x.song_id FROM xs x JOIN uf USING (uid) WHERE x.ts_listen <= uf.user_first + 31557600")
     t_fun <- Sys.time()
-    out[[i]] <- fun(con, kept, b)
+    if(is.null(cells)){
+      r <- fun(con, kept, b)
+      if(!is.null(r)) attr(r, "bucket") <- b
+      out[length(out) + 1] <- list(r)
+    } else {
+      for(tb in c("s", "uf", "xs", "xb")) DBI::dbExecute(con, sprintf("ALTER TABLE %s RENAME TO %s_all", tb, tb))
+      for(k in DBI::dbGetQuery(con, "SELECT DISTINCT c.cell FROM uf_all JOIN uid_cell c USING (uid) ORDER BY 1")$cell){
+        DBI::dbExecute(con, "DROP TABLE IF EXISTS uc")
+        DBI::dbExecute(con, sprintf("CREATE TEMP TABLE uc AS SELECT uid FROM uid_cell WHERE cell = %s", DBI::dbQuoteString(con, k)))
+        for(tb in c("s", "uf", "xs", "xb")){
+          DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s", tb))
+          DBI::dbExecute(con, sprintf("CREATE TEMP TABLE %s AS SELECT * FROM %s_all WHERE uid IN (SELECT uid FROM uc)", tb, tb))
+        }
+        r <- fun(con, kept, b)
+        if(!is.null(r)){ attr(r, "bucket") <- b; attr(r, "cell") <- k }
+        out[length(out) + 1] <- list(r)
+      }
+      for(tb in c("s", "uf", "xs", "xb")) DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s; DROP TABLE IF EXISTS %s_all", tb, tb))
+    }
     log_timing(caller, b, load = as.numeric(t_fun - t_load, units = "secs"), run = as.numeric(Sys.time() - t_fun, units = "secs"))
   }
   out
+}
+
+# One table of the results of fr_bucket_loop(), all buckets (and cells) bound, with the cell as a column when the
+# loop ran by cell
+bind_cells <- function(res, name){
+  dplyr::bind_rows(purrr::map(res, function(r){
+    d <- r[[name]]
+    if(is.null(d) || is.null(attr(r, "cell"))) d else dplyr::mutate(d, cell = attr(r, "cell"))
+  }))
+}
+# The rows of the cells given, and the columns to group by besides the cell
+in_cells <- function(d, cells){
+  if(!"cell" %in% names(d)) stop("this table was not computed by cell")
+  d[d$cell %in% cells, setdiff(names(d), "cell"), drop = FALSE]
 }
 
 # The full table has ~65M rows (user x song); load it in R only if needed:
 # arrow::open_dataset(tar_read(favorites_replayed_file)) %>% filter(...) %>% collect()
 fr_glob <- function(dir) paste0(dir, "/*.parquet")
 
-# Run an aggregation query on a favorites_replayed directory (table `fr`)
-fr_query <- function(dir, sql){
+# Run an aggregation query on a favorites_replayed directory (table `fr`). users: the users of a sample (a table
+# with hashed_id); the table holds the pairs of all users, `fr` is then those of the sample.
+fr_query <- function(dir, sql, users = NULL){
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   set_s3_options(con)
-  DBI::dbExecute(con, sprintf("CREATE VIEW fr AS SELECT * FROM read_parquet('%s')", fr_glob(dir)))
+  if(is.null(users)){
+    DBI::dbExecute(con, sprintf("CREATE VIEW fr AS SELECT * FROM read_parquet('%s')", fr_glob(dir)))
+  } else {
+    duckdb::duckdb_register(con, "su_r", tibble::tibble(hashed_id = unique(users$hashed_id)))
+    DBI::dbExecute(con, "CREATE TEMP TABLE su AS SELECT * FROM su_r")
+    DBI::dbExecute(con, sprintf("CREATE VIEW fr AS SELECT f.* FROM read_parquet('%s') f SEMI JOIN su USING (hashed_id)", fr_glob(dir)))
+  }
   tibble::as_tibble(DBI::dbGetQuery(con, sql))
 }
 
 # Key like-at-first-sight numbers, computed in DuckDB from the parquet files
 # (one per logic), overall and by context of first play.
-summarise_like_at_first_sight <- function(files, filename = out_path("like_at_first_sight_summary.csv")){
+summarise_like_at_first_sight <- function(files, filename = out_path("like_at_first_sight_summary.csv"), users = NULL){
   one <- function(dir, logic){
     q <- function(where, label){
-      fr_query(dir, sprintf("
+      fr_query(dir, users = users, sql = sprintf("
         SELECT '%s' AS logic, '%s' AS subset,
           count(*) AS n_user_songs,
           count(nlisten_at_clicked_love) AS n_liked,
@@ -304,11 +358,11 @@ summarise_like_at_first_sight <- function(files, filename = out_path("like_at_fi
 # played before E - H, liked within H of the first play.
 plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizon_months = 12,
                                      .what = c("raw", "by_device"),
-                                     .zoomed = FALSE, .suffix = ""){
+                                     .zoomed = FALSE, .suffix = "", users = NULL){
   set_ggplot_options()
   .what = .what[1]
   H <- horizon_seconds(horizon_months)[[1]]
-  d <- fr_query(favorites_replayed_file, sprintf("
+  d <- fr_query(favorites_replayed_file, users = users, sql = sprintf("
     SELECT context_at_discovery, least(nlisten_at_clicked_love, 500) AS nlisten_at_clicked_love, count(*) AS n
     FROM fr
     WHERE nlisten_at_clicked_love IS NOT NULL 
@@ -379,11 +433,27 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
 # dates), number of plays and users, share of plays by context_4. The window
 # end is global (the date of the data export, the same for all users): it is
 # used for the right-censoring corrections below.
-make_streams_overview <- function(streams_file){
+# With `cells` (hashed_id, cell: every user of the extract): one scan, the counts by cell and context (a list;
+# subset_streams_overview() gives a sample's table, and window_end_all() the end of the window over all users).
+make_streams_overview <- function(streams_file, cells = NULL){
   con <- duck_connect()
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   set_s3_options(con)
   g <- streams_plays_sql(streams_file)
+  if(!is.null(cells)){
+    duckdb::duckdb_register(con, "cells_r", tibble::tibble(hashed_id = cells$hashed_id, cell = as.character(cells$cell)))
+    DBI::dbExecute(con, "CREATE TEMP TABLE uc AS SELECT * FROM cells_r")
+    by_ctx <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
+      SELECT uc.cell, coalesce(CAST(s.context_4 AS VARCHAR), 'NA') AS context_4,
+        CAST(min(s.ts_listen) AS DOUBLE) AS window_start_ts, CAST(max(s.ts_listen) AS DOUBLE) AS window_end_ts,
+        CAST(count(*) AS DOUBLE) AS n_plays, CAST(sum(s.click_loved) AS DOUBLE) AS n_like_clicks
+      FROM %s s LEFT JOIN uc USING (hashed_id) GROUP BY ALL", g)))
+    n_users <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
+      SELECT uc.cell, CAST(count(*) AS DOUBLE) AS n_users
+      FROM (SELECT DISTINCT hashed_id FROM %s) s LEFT JOIN uc USING (hashed_id) GROUP BY ALL", g)))
+    if(anyNA(by_ctx$cell)) stop("plays of users without a cell: the extract was not built for these users")
+    return(list(by_ctx = by_ctx, n_users = n_users))
+  }
   a <- DBI::dbGetQuery(con, sprintf("
     SELECT CAST(min(ts_listen) AS DOUBLE) AS window_start_ts, CAST(max(ts_listen) AS DOUBLE) AS window_end_ts,
       CAST(count(*) AS DOUBLE) AS n_plays, CAST(count(DISTINCT hashed_id) AS DOUBLE) AS n_users,
@@ -392,6 +462,9 @@ make_streams_overview <- function(streams_file){
   ctx <- DBI::dbGetQuery(con, sprintf("
     SELECT coalesce(CAST(context_4 AS VARCHAR), 'NA') AS context_4, CAST(count(*) AS DOUBLE) AS n
     FROM %s GROUP BY ALL", g))
+  streams_overview_table(a, ctx)
+}
+streams_overview_table <- function(a, ctx){
   bind_rows(
     tibble(name = names(a), value = as.numeric(unlist(a[1, ]))),
     tibble(name = paste0("share_plays_context_", ctx$context_4), value = ctx$n / sum(ctx$n))
@@ -399,6 +472,16 @@ make_streams_overview <- function(streams_file){
     mutate(label = case_when(str_detect(name, "_ts$") ~ format(as.POSIXct(value, origin = "1970-01-01", tz = "UTC"), "%Y-%m-%d"),
                              TRUE ~ NA_character_))
 }
+
+# The overview of one sample from the counts by cell. Users are disjoint across cells: n_users adds up.
+subset_streams_overview <- function(streams_overview, cells){
+  d <- in_cells(streams_overview$by_ctx, cells)
+  a <- tibble(window_start_ts = min(d$window_start_ts), window_end_ts = max(d$window_end_ts), n_plays = sum(d$n_plays),
+              n_users = sum(in_cells(streams_overview$n_users, cells)$n_users), n_like_clicks = sum(d$n_like_clicks))
+  streams_overview_table(a, d %>% group_by(context_4) %>% summarize(n = sum(n_plays), .groups = "drop"))
+}
+# End of the observation window: the last play of ALL users (the date of the data export, one date for every sample)
+window_end_all <- function(streams_overview) max(streams_overview$by_ctx$window_end_ts)
 
 get_window_end <- function(streams_overview){
   streams_overview$value[streams_overview$name == "window_end_ts"]
@@ -426,7 +509,7 @@ get_window_end <- function(streams_overview){
 # `main_variant` is flagged as the estimate to report (PI to confirm).
 summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12),
                                      main_variant = "fixed_horizon_12m",
-                                     filename = out_path("like_at_first_sight_censoring.csv")){
+                                     filename = out_path("like_at_first_sight_censoring.csv"), users = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   subsets <- c("all songs" = "TRUE",
@@ -454,7 +537,7 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
   }
   one <- function(x, variant, subset_label, subset_where){
     L <- sprintf("coalesce((%s), false)", x$L)
-    r <- fr_query(dir, str_glue("
+    r <- fr_query(dir, users = users, sql = str_glue("
       SELECT
         count(*) FILTER (WHERE {x$S}) AS n_user_songs,
         count(*) FILTER (WHERE {x$S} AND {L}) AS n_liked,
@@ -494,8 +577,9 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
 # -max_rel to +max_rel; 0 = the play at which the like was clicked), separately
 # for likes at first sight and later likes. Used for "after the like, the song
 # leaves the algorithm" (share of recommended plays before vs after the like).
-make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = NULL){
-  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
+# With `cells`: the counts by cell, without the shares (subset_context_around_like() gives a sample's table).
+make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = NULL, cells = NULL){
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, cells = cells,
                         fun = function(con, kept, b){
     DBI::dbGetQuery(con, sprintf("
       WITH kept AS (%s),
@@ -516,7 +600,13 @@ make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = 
       WHERE lr.like_rank IS NOT NULL AND p.n - lr.like_rank BETWEEN -%d AND %d
       GROUP BY ALL", kept, max_rel, max_rel))
   })
-  bind_rows(res) %>% 
+  if(!is.null(cells))
+    return(bind_cells(purrr::map(res, function(r) structure(list(d = r), cell = attr(r, "cell"))), "d") %>%
+             group_by(cell, like_type, rel_rank, context_4) %>% summarize(n = sum(n), .groups = "drop") %>% as_tibble())
+  context_around_like_shares(bind_rows(res))
+}
+context_around_like_shares <- function(d){
+  d %>%
     group_by(like_type, rel_rank, context_4) %>% 
     summarize(n = sum(n), .groups = "drop") %>% 
     group_by(like_type, rel_rank) %>% 
@@ -524,6 +614,7 @@ make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = 
     ungroup() %>% 
     as_tibble()
 }
+subset_context_around_like <- function(context_around_like, cells) context_around_like_shares(in_cells(context_around_like, cells))
 
 plot_context_around_like <- function(context_around_like, filename = out_path("context_around_like.png")){
   set_ggplot_options()

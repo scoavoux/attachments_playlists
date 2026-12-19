@@ -108,8 +108,13 @@ make_like_clicks_file <- function(streams_file, nonlistened_file, favourite_song
 # catalogue, for an unliked song: "liked_by_others" (in another user's favourites), "played_recently" (a listened
 # play by any user in the last withdrawn_days days of the window), "gone" (neither, and played by at least
 # withdrawn_min_users users: the song has probably left the catalogue), "cannot_tell" (neither, rare song).
+# users: the users of a sample (a table with hashed_id) when the file and favourite_songs hold all users. The clicks,
+# the favourites and the reference rates are then those of the sample; the evidence on the catalogue (a song in
+# another user's favourites, played recently, played by enough users) comes from ALL users of the file, so it is
+# the same whatever the sample.
 summarise_unlikes <- function(like_clicks_file, favourite_songs, playlist_membership_file, window_end, min_clicked = 30,
-                              withdrawn_days = 180, withdrawn_min_users = 5, filename = out_path("unlike_rates.csv")){
+                              withdrawn_days = 180, withdrawn_min_users = 5, filename = out_path("unlike_rates.csv"),
+                              users = NULL){
   E <- as.numeric(window_end)
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
@@ -123,6 +128,10 @@ summarise_unlikes <- function(like_clicks_file, favourite_songs, playlist_member
   DBI::dbExecute(con, "CREATE TEMP TABLE song_fav AS SELECT DISTINCT song_id FROM fav")
   DBI::dbExecute(con, sprintf("DELETE FROM fav WHERE hashed_id NOT IN (SELECT hashed_id FROM read_parquet('%s/songs/users.parquet'))",
                               like_clicks_file))
+  duckdb::duckdb_register(con, "su_r", if(is.null(users)) tibble::tibble(hashed_id = character()) else tibble::tibble(hashed_id = unique(users$hashed_id)))
+  DBI::dbExecute(con, "CREATE TEMP TABLE su AS SELECT * FROM su_r")
+  in_sample <- if(is.null(users)) "" else "SEMI JOIN su ON su.hashed_id = lc.hashed_id"
+  if(!is.null(users)) DBI::dbExecute(con, "DELETE FROM fav WHERE hashed_id NOT IN (SELECT hashed_id FROM su)")
   users_f <- q("
     WITH memo AS (SELECT DISTINCT m.hashed_id, m.song_id FROM read_parquet('%s/*.parquet') m
                   SEMI JOIN fav f ON f.hashed_id = m.hashed_id AND f.song_id = m.song_id WHERE NOT m.is_fav)
@@ -141,8 +150,9 @@ summarise_unlikes <- function(like_clicks_file, favourite_songs, playlist_member
            WHEN coalesce(sp.n_users, 0) >= %d THEN 'gone' ELSE 'cannot_tell' END AS catalogue
     FROM read_parquet('%s/*.parquet') lc
     LEFT JOIN song_fav sf USING (song_id)
-    LEFT JOIN read_parquet('%s/songs/song_plays.parquet') sp USING (song_id)",
-    stratum, E - withdrawn_days * 86400, withdrawn_min_users, like_clicks_file, like_clicks_file))
+    LEFT JOIN read_parquet('%s/songs/song_plays.parquet') sp USING (song_id)
+    %s",
+    stratum, E - withdrawn_days * 86400, withdrawn_min_users, like_clicks_file, like_clicks_file, in_sample))
   DBI::dbExecute(con, "DROP TABLE song_fav")
   # reference rates by exposure bin; _ng: without the songs that have probably left the catalogue
   DBI::dbExecute(con, "CREATE TEMP TABLE ref AS

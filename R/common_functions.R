@@ -1,11 +1,18 @@
 # Common functions ------
-# Folders of the files written by the targets. One set per analysis sample: _targets.R sets output_dir and temp_dir
-# to output/<sample> and data/temp/<sample> (two samples run on the same machine must not overwrite each other's
-# files). The defaults are for interactive use outside the pipeline.
-output_dir <- "output"
-temp_dir   <- "data/temp"
-out_path  <- function(f) file.path(output_dir, f)
-temp_path <- function(f) if(nzchar(f)) file.path(temp_dir, f) else temp_dir
+# Folders of the files written by the targets: output/<sample>/ and data/temp/<sample>/, where <sample> is the
+# sample the target is computed for, or "all" for the targets computed once for all users. The targets of a sample
+# are run inside with_sample(), which sets the sample for the time of the call (so the default file names of the
+# functions, out_path("x.csv"), land in the sample's folder without being passed around).
+current_sample <- function() getOption("playlists_sample", "all")
+out_path  <- function(f) file.path("output", current_sample(), f)
+temp_path <- function(f) if(nzchar(f)) file.path("data/temp", current_sample(), f) else file.path("data/temp", current_sample())
+with_sample <- function(sample, expr){
+  old <- options(playlists_sample = sample)
+  on.exit(options(old))
+  dir.create(out_path(""), recursive = TRUE, showWarnings = FALSE)
+  dir.create(temp_path(""), recursive = TRUE, showWarnings = FALSE)
+  expr   # evaluated here: default arguments read the sample when the function runs
+}
 
 # One line per step in output/<sample>/timing_log.csv (time, label, bucket, seconds to load and to run, DuckDB
 # settings of the environment): to see where a server run spends its time. Never fails the caller.

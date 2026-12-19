@@ -1,24 +1,19 @@
 # Comparison of the analysis samples (decision 2026-12-18, notes/sample_switch_plan.md sections 3 and 5).
 #
-# Three samples, each with its own targets project: "nonsharers" (main), "respondents" (all respondents) and
-# "control". Two tools:
+# The three samples ("nonsharers", main; "respondents"; "control") are computed in one pipeline run, each with its
+# own targets (<name>_<sample>). Two tools:
 #
 # 1. summarise_headline_by_group(): inside ONE sample, a short list of headline statistics computed for the whole
 #    sample and for groups of its users defined by the declared number of users of the account (survey; no group
-#    in the control group). In the "respondents" sample this gives, from the same run: all respondents, declared
-#    single users (= the "nonsharers" sample), declared several users, and each answer (1 / 2 / 3 / more than 3).
-#    Only statistics that are per user or per own playlist: they can be split by group without a new pass over the
-#    plays. The share of plays by type of friends' and editorial playlists, the like routes and the like dynamics
-#    are sums over users inside the loops: they exist per sample only (see 2).
-#    Also, within strata that exist in every sample (paying offer; terciles of the number of plays), so that a gap
-#    between samples can be read at equal composition (no weighting).
+#    in the control group). In the "respondents" sample this gives: all respondents, declared single users (= the
+#    "nonsharers" sample), declared several users, and each answer (1 / 2 / 3 / more than 3).
+#    Only statistics that are per user or per own playlist. Also within strata that exist in every sample (paying
+#    offer; terciles of the number of plays), so that a gap between samples can be read at equal composition (no
+#    weighting).
 #
-# 2. publish_misc_numbers() and compare_samples(): each sample uploads its table of numbers (misc_numbers: every
-#    number quoted in the paper, the headline statistics included) to S3 with a manifest (commit, date, number of
-#    users, parameters); compare_samples() reads the tables that exist and puts them side by side, one column per
-#    sample. A table built by another commit or with other parameters is flagged, not hidden.
-
-comparison_s3_folder <- "records_w3/playlists_sample_comparison"
+# 2. compare_samples(): the tables of numbers of the samples (misc_numbers_<sample>: every number quoted in the
+#    paper, the headline statistics included) side by side, one column per sample. Same code, same parameters and
+#    same inputs for the three by construction (one run).
 
 # Groups of users of the sample: a named list of hashed_id vectors. "all", then (when the survey variable exists)
 # single_user / several_users and users_1 / users_2 / users_3 / users_more_than_3.
@@ -146,14 +141,13 @@ headline_stats_one <- function(ids, users, user_regimes, liked_users, uid_map, p
 }
 
 # Headline statistics for the whole sample, the groups of declared sharing and the common strata.
+# stream_users: hashed_id and uid of the stream extract (read_stream_users()); liked_listening: the sample's.
 # Returns tibble(group, stat, value, description, kind = "group" | "stratum").
-summarise_headline_by_group <- function(users, user_groups, user_regimes, liked_listening, streams_file, playlists,
+summarise_headline_by_group <- function(users, user_groups, user_regimes, liked_listening, stream_users, playlists,
                                         users_playlists, favourite_songs, played_playlists, dsl_gold, sheets_own,
                                         regime_params, min_plays_liked = 100, plays_cuts = NULL,
                                         filename = out_path("headline_by_group.csv")){
-  con <- duck_connect(); on.exit(DBI::dbDisconnect(con, shutdown = TRUE)); set_s3_options(con)
-  uid_map <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("SELECT hashed_id, CAST(uid AS INTEGER) AS uid FROM %s",
-                                                            streams_users_sql(streams_file))))
+  uid_map <- stream_users
   if(anyDuplicated(uid_map$uid) || anyDuplicated(uid_map$hashed_id)) stop("the users file of the stream extract has duplicates")
   liked_users <- liked_listening$users %>% filter(variant == "all_plays", dim == "all", level == "all")
   if(anyDuplicated(liked_users$uid)) stop("liked_listening has several rows per user for all plays")
@@ -184,72 +178,20 @@ misc_headline <- function(headline_by_group){
               description = paste0(description, " [", ifelse(kind == "stratum", "stratum", "group"), ": ", group, "]"))
 }
 
-# Upload this sample's numbers and a manifest to S3 (one object each per sample, replaced at each run).
-# analysis_params: the parameters that must be the same in every sample (everything but the sample's name).
-# inputs: state of the inputs shared by the samples (ETags of the production labels, checksums of the finalized codes)
-publish_misc_numbers <- function(misc_numbers, sample, analysis_params, n_users, inputs = NULL, dest_dir = out_path("published")){
-  if(anyDuplicated(misc_numbers$name)) stop("duplicated names in misc_numbers: ", paste(head(unique(misc_numbers$name[duplicated(misc_numbers$name)]), 5), collapse = ", "))
-  dir.create(dest_dir, recursive = TRUE, showWarnings = FALSE)
-  git <- function(args) tryCatch(suppressWarnings(system2("git", args, stdout = TRUE, stderr = FALSE)), error = function(e) character())
-  manifest <- list(sample = sample, built_at_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
-                   git_sha = paste(git(c("rev-parse", "HEAD")), collapse = ""),
-                   git_dirty = length(git(c("status", "--porcelain", "--untracked-files=no"))) > 0,
-                   n_users = n_users, n_numbers = nrow(misc_numbers),
-                   params_hash = rlang::hash(analysis_params), inputs_hash = rlang::hash(inputs))
-  f <- file.path(dest_dir, paste0("misc_numbers_", sample, ".csv")); m <- file.path(dest_dir, paste0("manifest_", sample, ".json"))
-  write_csv(misc_numbers, f)
-  jsonlite::write_json(manifest, m, auto_unbox = TRUE, pretty = TRUE)
-  s3 <- initialize_s3()
-  s3$put_object(Bucket = "scoavoux", Key = paste0(comparison_s3_folder, "/", basename(f)), Body = f)
-  s3$put_object(Bucket = "scoavoux", Key = paste0(comparison_s3_folder, "/", basename(m)), Body = m)
-  c(f, m)
-}
-
-# Side by side: one row per number, one column per sample that has published its numbers. Reads S3 at every run.
-# attr "manifests": one row per sample (commit, date, users, parameters hash); a warning lists the samples built by
-# another commit or with other parameters than this one, and the samples missing.
-compare_samples <- function(published_files, this_sample, samples = sample_names,
-                            filename = out_path("sample_comparison.csv"), dest_dir = temp_path("sample_comparison")){
-  force(published_files)   # this sample's upload comes first
-  have <- list_s3_objects(paste0(comparison_s3_folder, "/"))$Key
-  dir.create(dest_dir, recursive = TRUE, showWarnings = FALSE)
-  got <- purrr::map(samples, function(s){
-    kf <- paste0(comparison_s3_folder, "/misc_numbers_", s, ".csv"); km <- paste0(comparison_s3_folder, "/manifest_", s, ".json")
-    if(!all(c(kf, km) %in% have)) return(NULL)
-    list(numbers = read_csv(fetch_s3_file(kf, file.path(dest_dir, basename(kf))), col_types = "cdcc"),
-         manifest = jsonlite::fromJSON(fetch_s3_file(km, file.path(dest_dir, basename(km))), simplifyVector = FALSE))
-  }) %>% setNames(samples)
-  missing <- names(got)[purrr::map_lgl(got, is.null)]
-  got <- purrr::compact(got)
-  man <- purrr::imap(got, ~ tibble(sample = .y, built_at_utc = .x$manifest$built_at_utc, git_sha = .x$manifest$git_sha,
-                                   git_dirty = isTRUE(.x$manifest$git_dirty), n_users = .x$manifest$n_users,
-                                   n_numbers = .x$manifest$n_numbers, params_hash = .x$manifest$params_hash,
-                                   inputs_hash = .x$manifest$inputs_hash %||% NA_character_)) %>% bind_rows()
-  if(!this_sample %in% man$sample) stop("this sample's numbers are not on S3: publish_misc_numbers() must run first")
-  ref <- man[man$sample == this_sample, ]
-  man$same_commit <- nzchar(man$git_sha) & man$git_sha == ref$git_sha & !man$git_dirty & !ref$git_dirty
-  man$same_analysis_params <- man$params_hash == ref$params_hash
-  man$same_inputs <- man$inputs_hash %in% ref$inputs_hash
-  if(any(!man$same_inputs)) warning("sample comparison: built with other production labels or hand codes: ",
-                                    paste(man$sample[!man$same_inputs], collapse = ", "))
-  if(length(missing)) warning("sample comparison: no published numbers for ", paste(missing, collapse = ", "))
-  if(any(!man$same_commit)) warning("sample comparison: built by another commit (or uncommitted code): ",
-                                    paste(man$sample[!man$same_commit], collapse = ", "))
-  if(any(!man$same_analysis_params)) warning("sample comparison: built with other analysis parameters: ",
-                                             paste(man$sample[!man$same_analysis_params], collapse = ", "))
-  wide <- purrr::imap(got, ~ .x$numbers %>% select(name, value, description) %>% mutate(sample = .y)) %>% bind_rows() %>%
+# Side by side: one row per number, one column per sample. numbers: named list (by sample) of misc_numbers tables.
+compare_samples <- function(numbers, filename = out_path("sample_comparison.csv")){
+  for(s in names(numbers)) if(anyDuplicated(numbers[[s]]$name)) stop("duplicated names in the numbers of ", s)
+  wide <- purrr::imap(numbers, ~ .x %>% select(name, value, description) %>% mutate(sample = .y)) %>% bind_rows() %>%
     group_by(name) %>% mutate(description = first(description)) %>% ungroup() %>%
     pivot_wider(names_from = sample, values_from = value)
   # the same people two ways: the non-sharers' sample and the declared single users of the respondents' sample
   if(all(c("nonsharers", "respondents") %in% names(wide))){
     a <- wide$nonsharers[wide$name == "hl_all_n_users"]; b <- wide$respondents[wide$name == "hl_single_user_n_users"]
     if(length(a) && length(b) && !is.na(a) && !is.na(b) && a != b)
-      warning(sprintf("sample comparison: %s users in the non-sharers' sample but %s declared single users in the respondents' sample: the two runs do not use the same definition", a, b))
+      stop(sprintf("%s users in the non-sharers' sample but %s declared single users in the respondents' sample", a, b))
   }
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(wide, filename)
-  write_csv(man, sub("\\.csv$", "_manifests.csv", filename))
-  attr(wide, "manifests") <- man
   wide
 }
 

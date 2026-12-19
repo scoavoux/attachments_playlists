@@ -81,6 +81,8 @@ make_like_routes_file <- function(streams_file, nonlistened_file, favourite_song
   outside <- NULL
   setup <- function(con){
     setup_ctx(con)
+    # the users of the extract (make_like_routes() counts the favourites of the users who are not in it)
+    DBI::dbExecute(con, sprintf("COPY (SELECT hashed_id FROM uid) TO '%s' (FORMAT parquet)", file.path(path, "extract_users.parquet")))
     like_sources_load_playlists(con, playlists_raw, playlists_file)
     DBI::dbExecute(con, "DROP TABLE favpl_raw; DROP TABLE favpl_meta;")
     # one row per favourite of the table; pos: rank in the user's largest Favourites playlist among the songs that
@@ -255,12 +257,22 @@ make_like_routes_file <- function(streams_file, nonlistened_file, favourite_song
   path
 }
 
-make_like_routes <- function(like_routes_file){
+# users, favourite_songs: the users of a sample (a table with hashed_id) and the favourites; the file holds the
+# songs of all users, the tables are then those of the sample (both or none).
+make_like_routes <- function(like_routes_file, users = NULL, favourite_songs = NULL){
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
-  q <- function(sql) tibble::as_tibble(DBI::dbGetQuery(con, gsub("{gg}", sprintf("read_parquet('%s/songs/*.parquet', union_by_name = true)", like_routes_file),
+  if(is.null(users) != is.null(favourite_songs)) stop("give the users and the favourites, or neither")
+  semi <- ""
+  if(!is.null(users)){
+    duckdb::duckdb_register(con, "su_r", tibble::tibble(hashed_id = unique(users$hashed_id)))
+    DBI::dbExecute(con, "CREATE TEMP TABLE su AS SELECT * FROM su_r")
+    semi <- " SEMI JOIN su USING (hashed_id)"
+  }
+  q <- function(sql) tibble::as_tibble(DBI::dbGetQuery(con, gsub("{gg}", sprintf("(SELECT * FROM read_parquet('%s/songs/*.parquet', union_by_name = true)%s)", like_routes_file, semi),
                                                                sql, fixed = TRUE)))
-  users <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("SELECT * EXCLUDE (hashed_id) FROM read_parquet('%s/users/*.parquet')", like_routes_file)))
+  sample_users <- users
+  users <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("SELECT * EXCLUDE (hashed_id) FROM read_parquet('%s/users/*.parquet')%s", like_routes_file, semi)))
   cells <- q("
     SELECT uid, status, location, inverted, late, recent,
       CASE WHEN status = 'other' THEN plays_kind = 'none' END AS never_played,
@@ -292,7 +304,15 @@ make_like_routes <- function(like_routes_file){
   placebo <- q(paste(plc("earlier", "actual", "", "ok_m"), plc("earlier", "moved", "_m", "ok_m"),
                      plc("later", "actual", "", "ok_p"), plc("later", "moved", "_p", "ok_p"), sep = " UNION ALL "))
   meta <- readRDS(file.path(like_routes_file, "meta.rds"))
-  list(users = users, cells = cells, songs = songs, detail = detail, placebo = placebo, outside = meta$outside, params = meta$params)
+  outside <- meta$outside
+  if(!is.null(sample_users)){
+    # favourites of the sample's users who are not in the extract (no listened play), as `outside` for all users
+    duckdb::duckdb_register(con, "fav_r", favourite_songs %>% filter(hashed_id %in% sample_users$hashed_id) %>% distinct(hashed_id, song_id) %>% select(hashed_id))
+    outside <- DBI::dbGetQuery(con, sprintf("
+      SELECT CAST(count(DISTINCT hashed_id) AS DOUBLE) AS n_users, CAST(count(*) AS DOUBLE) AS n_songs
+      FROM fav_r WHERE hashed_id NOT IN (SELECT hashed_id FROM read_parquet('%s'))", file.path(like_routes_file, "extract_users.parquet")))
+  }
+  list(users = users, cells = cells, songs = songs, detail = detail, placebo = placebo, outside = outside, params = meta$params)
 }
 
 # Routes ------

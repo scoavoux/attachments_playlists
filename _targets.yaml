@@ -1,11 +1,2 @@
-# One targets project per analysis sample (see the top of _targets.R). Choose it with the environment variable
-# TAR_PROJECT; there is no default on purpose (_targets.R stops when it is not set).
-control:
-  script: _targets.R
-  store: _targets_control
-respondents:
-  script: _targets.R
-  store: _targets_respondents
-nonsharers:
-  script: _targets.R
-  store: _targets_nonsharers
+main:
+  store: _targets_pooled
