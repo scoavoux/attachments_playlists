@@ -28,7 +28,7 @@ Rscript -e 'targets::tar_make(ends_with("_nonsharers"))'           # one sample,
 ## Server settings
 
 DuckDB reads its budget from the environment (they replace the values written in the code, which are sized for a
-laptop). In `~/.Renviron` on the server, for a container capped at 200 GiB and 30 CPUs:
+laptop). `init.sh` writes them to `~/.Renviron` when the server is created, for a container capped at 200 GiB and 30 CPUs:
 
 ```
 DUCKDB_MEMORY_LIMIT=60GB

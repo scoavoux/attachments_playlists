@@ -13,5 +13,14 @@ pip install -q -r playlist_annotation/requirements.txt
 mkdir data
 mkdir data/temp
 mkdir output
+# DuckDB budget of the pipeline (README, "Server settings"): sized for a service capped at 200 GiB and 30 CPUs.
+# Without these lines the code falls back to laptop limits. Change the values here for a smaller service.
+if ! grep -q "^DUCKDB_MEMORY_LIMIT=" ${HOME}/.Renviron 2>/dev/null; then
+cat >> ${HOME}/.Renviron <<'EOF'
+DUCKDB_MEMORY_LIMIT=60GB
+DUCKDB_THREADS=12
+DUCKDB_TEMP_DIR=/tmp/duckdb_tmp
+EOF
+fi
 # Access to files created by this script
 chown -R ${USERNAME}:${GROUPNAME} ${HOME}
