@@ -148,10 +148,11 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
   pers <- filter(inp, stratum == "personal"); fr <- filter(inp, stratum == "friends")
   i <- sample.int(nrow(pers), sizes[["personal"]])
   j <- sample.int(nrow(fr), sizes[["friends"]], prob = fr$n_plays)
+  fr$pi <- dsl_inclusion(fr$n_plays, sizes[["friends"]])   # inclusion probabilities in the frame of the draw
   new <- bind_rows(
-    pers[i, ] |> transmute(stratum = "personal", playlist_id, title, artists, n_plays = NA_real_, draw = row_number(),
+    pers[i, ] |> transmute(stratum = "personal", playlist_id, title, artists, n_plays = NA_real_, pi = NA_real_, draw = row_number(),
                            frame_n = nrow(pers), frame_plays = NA_real_),
-    fr[j, ] |> transmute(stratum = "friends", playlist_id, title, artists, n_plays, draw = row_number(),
+    fr[j, ] |> transmute(stratum = "friends", playlist_id, title, artists, n_plays, pi, draw = row_number(),
                          frame_n = nrow(fr), frame_plays = sum(fr$n_plays))) |>
     mutate(.o = sample.int(n())) |> arrange(.o) |> mutate(sample_id = sprintf("K%04d", row_number()), part = "round2") |>
     select(-.o)
@@ -178,8 +179,8 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
 #   friends_resp  other users' playlists the respondents played from, proportional to plays, without replacement,
 #                 from the annotation input of the "respondents" sample (ALL respondents: the frame of the
 #                 non-sharers' estimates too, which use it as a domain; R/annotation_dsl.R)
-# Drawn once, by the "respondents" project only, and frozen on S3 (delete the object by hand to redraw). Any other
-# project fetches it, or gets nothing (character(0)) while it has not been drawn.
+# Drawn once, from the respondents' input, when `draw` is TRUE, and frozen on S3 (delete the object by hand to
+# redraw). Until it has been drawn the target is empty (character(0)).
 # Sample ids: R0001... (in random order).
 draw_annotation_validation_round3 <- function(input_file, sample, draw = FALSE, size = 250, seed = 20261218,
                                               key = paste0(annotation_s3_folder, "/inputs/validation_sample_round3.csv"),
@@ -199,7 +200,8 @@ draw_annotation_validation_round3 <- function(input_file, sample, draw = FALSE, 
                               frame_n = nrow(fr), frame_plays = sum(fr$n_plays)) |>
     mutate(.o = sample.int(n())) |> arrange(.o) |>
     mutate(sample_id = sprintf("R%04d", row_number()), part = "round3", sheet = "friends_resp") |>
-    select(sample_id, part, sheet, stratum, playlist_id, title, artists, n_plays, draw, frame_n, frame_plays)
+    select(sample_id, part, sheet, stratum, playlist_id, title, artists, n_plays, pi, draw, frame_n, frame_plays)
+  if(anyNA(smp$pi)) stop("round 3: a drawn playlist has no inclusion probability")
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
   write_csv(smp, dest)
   initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)

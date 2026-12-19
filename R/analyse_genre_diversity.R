@@ -298,6 +298,9 @@ compute_playlist_genre_diversity <- function(dir, rarefy_m = 10L){
 # list(summary, models, plot_data, vocabulary, params). Writes
 # output/genre_diversity_by_type.csv, ..._models.csv (column genre_def),
 # output/genre_vocabulary.csv and output/genre_style_tags_vocabulary.csv.
+# ONE vocabulary for the three samples (one-pass design, 2026-12-19): the genre counts are made on the playlists of
+# all users, so the number of genres that normalises the Shannon index, the main style tag of a song and the two
+# vocabulary files (the same in every output/<sample>/) are those of all users.
 summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlists,
                                               min_tracks = 10L, max_tracks = 200L,
                                               min_coverage = 0.8,

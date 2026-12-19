@@ -22,7 +22,7 @@ samples side by side (`output/all/sample_comparison.csv`).
 
 ```bash
 Rscript -e 'targets::tar_make()'                                   # everything
-Rscript -e 'targets::tar_make(ends_with("_nonsharers"))'           # one sample (and what it needs)
+Rscript -e 'targets::tar_make(ends_with("_nonsharers"))'           # one sample, and what it needs (the global targets; the annotation inputs of the two other samples, for the validation draws)
 ```
 
 ## Server settings

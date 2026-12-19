@@ -144,6 +144,7 @@ write_annotation_eval_sets <- function(dev, split_file, tracks_file, dir = "data
 
 # Codes left out of the scoring because they contradict the explicit-word rules (for Samuel to settle).
 write_annotation_contested <- function(dev, file){
+  dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
   write_csv(attr(dev, "contested"), file)
   file
 }

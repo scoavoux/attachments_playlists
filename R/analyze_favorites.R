@@ -209,7 +209,7 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
   cols <- paste0("s.", c("ts_listen", "song_id", "click_loved", "context_4", extra_cols), collapse = ", ")
   buckets <- streams_buckets(con, streams_file)
   out <- list()
-  # timing log (output/<sample>/timing_log.csv): seconds to load each bucket and to run the caller's queries on it
+  # timing log (output/all/timing_log.csv for the passes on all users): seconds to load each bucket and to run the caller's queries on it
   caller <- tryCatch(as.character(sys.call(-1)[[1]])[1], error = function(e) NA_character_)
   for(i in seq_along(buckets)){
     b <- buckets[i]
@@ -446,7 +446,7 @@ make_streams_overview <- function(streams_file, cells = NULL){
     by_ctx <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
       SELECT uc.cell, coalesce(CAST(s.context_4 AS VARCHAR), 'NA') AS context_4,
         CAST(min(s.ts_listen) AS DOUBLE) AS window_start_ts, CAST(max(s.ts_listen) AS DOUBLE) AS window_end_ts,
-        CAST(count(*) AS DOUBLE) AS n_plays, CAST(sum(s.click_loved) AS DOUBLE) AS n_like_clicks
+        CAST(count(*) AS DOUBLE) AS n_plays, CAST(coalesce(sum(s.click_loved), 0) AS DOUBLE) AS n_like_clicks
       FROM %s s LEFT JOIN uc USING (hashed_id) GROUP BY ALL", g)))
     n_users <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
       SELECT uc.cell, CAST(count(*) AS DOUBLE) AS n_users
@@ -483,11 +483,15 @@ subset_streams_overview <- function(streams_overview, cells){
   streams_overview_table(a, d %>% group_by(context_4) %>% summarize(n = sum(n_plays), .groups = "drop"))
 }
 # End of the observation window: the last play of ALL users (the date of the data export, one date for every sample)
-window_end_all <- function(streams_overview) max(streams_overview$by_ctx$window_end_ts)
-
-get_window_end <- function(streams_overview){
-  streams_overview$value[streams_overview$name == "window_end_ts"]
+window_end_all <- function(streams_overview){
+  e <- tapply(streams_overview$by_ctx$window_end_ts, streams_overview$by_ctx$cell, max)
+  # one window for all is right only if every cell is observed to the same date
+  if(diff(range(e)) > 7 * 86400) warning("the last play of the cells of users differs by more than a week: ",
+                                         paste(names(e), format(as.POSIXct(e, origin = "1970-01-01", tz = "UTC"), "%Y-%m-%d"), collapse = ", "))
+  max(e)
 }
+
+
 
 # Right-censoring of replays and likes ------
 # Songs first played (or liked) near the end of the observation window have
@@ -587,7 +591,7 @@ make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = 
       WITH kept AS (%s),
       p AS (
         SELECT uid, song_id, context_4, click_loved,
-          row_number() OVER (PARTITION BY uid, song_id ORDER BY ts_listen) AS n
+          row_number() OVER (PARTITION BY uid, song_id ORDER BY ts_listen, click_loved DESC NULLS LAST, context_4 NULLS LAST) AS n
         FROM kept
       ),
       lr AS (

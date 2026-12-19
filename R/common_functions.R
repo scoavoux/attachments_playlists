@@ -14,7 +14,7 @@ with_sample <- function(sample, expr){
   expr   # evaluated here: default arguments read the sample when the function runs
 }
 
-# One line per step in output/<sample>/timing_log.csv (time, label, bucket, seconds to load and to run, DuckDB
+# One line per step in output/all/timing_log.csv (output/<sample>/ for a step of a sample) (time, label, bucket, seconds to load and to run, DuckDB
 # settings of the environment): to see where a server run spends its time. Never fails the caller.
 log_timing <- function(label, bucket = NA, load = NA, run = NA, file = out_path("timing_log.csv")){
   try({

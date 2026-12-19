@@ -27,13 +27,13 @@
 #                accepted 2026-12-16)
 #   respondents  own = personal (batches 1-5 of the respondents' sheet: simple random sample of their own playlists;
 #                its frame left out the round-1 playlists and predates the France rule);
-#                friends = friends_resp (TO DRAW in the respondents' store, proportional to plays, with pi stored
+#                friends = friends_resp (TO DRAW from the respondents' input, proportional to plays, with pi stored
 #                in the sample file; until it is coded the friends' stratum is NOT corrected);
 #                editorial = editorial + pilot (their own frame, as approximated by today's plays)
 #   nonsharers   the respondents' samples, used as DOMAIN estimates: a simple random sample of own playlists is
 #                still one within the non-sharers' playlists; for the samples proportional to plays, pi must be
-#                the one of the frame (all respondents' plays), read from the file written by the respondents'
-#                store (dsl_pi_file), and the drawn playlists outside the domain stay in the variance with weight 0.
+#                the one of the frame (all respondents' plays): the target dsl_pi_respondents
+#                (compute_dsl_frame_pi()), and the drawn playlists outside the domain stay in the variance with weight 0.
 dsl_sheet_stratum <- c(personal = "personal", personal_ctl = "personal", friends_ctl = "friends", friends_resp = "friends",
                        editorial = "editorial", pilot = "editorial")
 dsl_sheets_by_sample <- list(

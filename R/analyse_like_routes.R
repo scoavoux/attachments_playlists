@@ -71,7 +71,7 @@ make_like_routes_file <- function(streams_file, nonlistened_file, favourite_song
                                   min_songs = 20, min_anchors = 5, rho_ordered = 0.9, rho_loose = 0.5, placebo_days = 30,
                                   follow_days = 180, user_subset = NULL){
   unlink(path, recursive = TRUE)
-  for(d in c("songs", "users")) dir.create(file.path(path, d), recursive = TRUE, showWarnings = FALSE)
+  for(d in c("songs", "users", "played")) dir.create(file.path(path, d), recursive = TRUE, showWarnings = FALSE)
   E <- as.numeric(window_end)
   Y <- 31557600
   D <- placebo_days * 86400
@@ -81,8 +81,6 @@ make_like_routes_file <- function(streams_file, nonlistened_file, favourite_song
   outside <- NULL
   setup <- function(con){
     setup_ctx(con)
-    # the users of the extract (make_like_routes() counts the favourites of the users who are not in it)
-    DBI::dbExecute(con, sprintf("COPY (SELECT hashed_id FROM uid) TO '%s' (FORMAT parquet)", file.path(path, "extract_users.parquet")))
     like_sources_load_playlists(con, playlists_raw, playlists_file)
     DBI::dbExecute(con, "DROP TABLE favpl_raw; DROP TABLE favpl_meta;")
     # one row per favourite of the table; pos: rank in the user's largest Favourites playlist among the songs that
@@ -99,9 +97,7 @@ make_like_routes_file <- function(streams_file, nonlistened_file, favourite_song
     fa <- dplyr::distinct(favourite_songs, hashed_id, song_id)
     if(!is.null(user_subset)) fa <- fa[fa$hashed_id %in% user_subset, ]
     duckdb::duckdb_register(con, "fav_all_r", dplyr::select(fa, hashed_id))
-    outside <<- DBI::dbGetQuery(con, "
-      SELECT CAST(count(DISTINCT hashed_id) AS DOUBLE) AS n_users, CAST(count(*) AS DOUBLE) AS n_songs
-      FROM fav_all_r WHERE hashed_id NOT IN (SELECT hashed_id FROM uid)")
+    DBI::dbExecute(con, "CREATE TEMP TABLE fav_users_all AS SELECT hashed_id FROM fav_all_r")
     duckdb::duckdb_unregister(con, "fav_all_r")
   }
   tabs <- c("s0", "xp", "fb", "sp", "f", "usr", "g", "pa", "gg")
@@ -110,6 +106,13 @@ make_like_routes_file <- function(streams_file, nonlistened_file, favourite_song
                         extra_cols = c("context_detail", "context_id"), setup = setup,
                         annotate_sql = ctx_family_annotate_sql, fun = function(con, kept, b){
     drop(con, tabs)
+    # the users with a listened play (the extract's user list also holds the users without any: until 2026-12-19
+    # `outside` was counted against that list, and was always 0)
+    DBI::dbExecute(con, sprintf("COPY (SELECT uid.hashed_id FROM uf JOIN uid USING (uid)) TO '%s' (FORMAT parquet)",
+                                file.path(path, "played", sprintf("bucket_%02d.parquet", b))))
+    outside <<- DBI::dbGetQuery(con, sprintf("
+      SELECT CAST(count(DISTINCT hashed_id) AS DOUBLE) AS n_users, CAST(count(*) AS DOUBLE) AS n_songs
+      FROM fav_users_all WHERE hashed_id NOT IN (SELECT hashed_id FROM read_parquet('%s/played/*.parquet'))", path))
     # the favourites of the users of the bucket
     DBI::dbExecute(con, "CREATE TEMP TABLE fb AS SELECT fo.* FROM favord fo JOIN uf USING (uid)")
     # plays of these favourites: the listened ones, then (table s dropped first, to spare memory) the plays not
@@ -306,11 +309,11 @@ make_like_routes <- function(like_routes_file, users = NULL, favourite_songs = N
   meta <- readRDS(file.path(like_routes_file, "meta.rds"))
   outside <- meta$outside
   if(!is.null(sample_users)){
-    # favourites of the sample's users who are not in the extract (no listened play), as `outside` for all users
+    # favourites of the sample's users without any listened play, as `outside` for all users
     duckdb::duckdb_register(con, "fav_r", favourite_songs %>% filter(hashed_id %in% sample_users$hashed_id) %>% distinct(hashed_id, song_id) %>% select(hashed_id))
     outside <- DBI::dbGetQuery(con, sprintf("
       SELECT CAST(count(DISTINCT hashed_id) AS DOUBLE) AS n_users, CAST(count(*) AS DOUBLE) AS n_songs
-      FROM fav_r WHERE hashed_id NOT IN (SELECT hashed_id FROM read_parquet('%s'))", file.path(like_routes_file, "extract_users.parquet")))
+      FROM fav_r WHERE hashed_id NOT IN (SELECT hashed_id FROM read_parquet('%s/played/*.parquet'))", like_routes_file))
   }
   list(users = users, cells = cells, songs = songs, detail = detail, placebo = placebo, outside = outside, params = meta$params)
 }

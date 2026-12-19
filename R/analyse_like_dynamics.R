@@ -131,7 +131,7 @@ make_context_mapping <- function(streams_file, playlists_raw, rules, own_playlis
   # users are disjoint across cells: n_users adds up; the number of distinct ids does not (largest cell: a lower bound)
   d <- d %>% group_by(context_4, context_detail) %>%
     summarize(across(c(n_plays, n_users, n_like_clicks, n_context_id_missing, n_id_is_favourites, n_id_is_own_playlist), sum),
-              n_distinct_context_id = max(n_distinct_context_id), .groups = "drop")
+              n_distinct_context_id = max(n_distinct_context_id), .groups = "drop")   # NOT a count: diagnostic only, never quoted
   m <- assign_context_sources(d, rules, own_playlist_detail_pattern, max_levels)
   if(!is.null(cells)) attr(m, "by_cell") <- by_cell
   if(!is.null(filename)){
@@ -837,7 +837,7 @@ make_liked_listening <- function(streams_file, context_family_map, playlists_raw
     DBI::dbExecute(con, "
       CREATE TEMP TABLE p AS
       SELECT uid, song_id, ts_listen, click_loved, context_4, source,
-        row_number() OVER (PARTITION BY uid, song_id ORDER BY ts_listen) AS n
+        row_number() OVER (PARTITION BY uid, song_id ORDER BY ts_listen, click_loved DESC NULLS LAST, context_4 NULLS LAST, source NULLS LAST) AS n
       FROM s")
     DBI::dbExecute(con, "
       CREATE TEMP TABLE pl AS

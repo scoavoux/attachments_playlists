@@ -199,7 +199,7 @@ compare_samples <- function(numbers, filename = out_path("sample_comparison.csv"
 
 # Types of own playlists by declared number of users of the account ------
 # (decision 2026-12-18: are the "person" playlists, and the others, a product of shared accounts?)
-# Run in a sample that holds sharers and non-sharers (the "respondents" project); NULL elsewhere.
+# Run in a sample that holds sharers and non-sharers (the respondents); NULL elsewhere.
 # Unit: the playlist makers (users with at least one labelled personal playlist) with an answer to the question.
 #   by_users   share of makers with at least one playlist of each type, and share of their labelled playlists of
 #              each type (production labels, NOT corrected: a comparison between groups, the same classifier for all),

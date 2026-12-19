@@ -496,6 +496,7 @@ sample_values <- tibble::tibble(
   # the survey, for the samples that have one (the control group's targets do not depend on it)
   survey_s        = rlang::syms(c("survey", "survey", "no_frame")))
 
+if(use_socdem) stop("use_socdem: not wired in the one-pass design (map these targets over the samples with a survey only, and pass their results to make_misc_numbers())")
 socdem_sample_targets <- if(use_socdem) list(
   st(gg_nopl_socdem_ridge,  plot_noplaylists_socdem(users_playlists), repository = "local", format = "file"),
   st(gg_nopl_socdem_boxpl,  plot_noplaylists_socdem(users_playlists, .type = "boxplot"), repository = "local", format = "file"),
