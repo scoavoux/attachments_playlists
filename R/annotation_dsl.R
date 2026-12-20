@@ -26,30 +26,43 @@
 #                the control group's plays, and editorial playlists it never played are dropped; approximation
 #                accepted 2026-12-16)
 #   respondents  own = personal (batches 1-5 of the respondents' sheet: simple random sample of their own playlists;
-#                its frame left out the round-1 playlists and predates the France rule);
-#                friends = friends_resp (TO DRAW from the respondents' input, proportional to plays, with pi stored
-#                in the sample file; until it is coded the friends' stratum is NOT corrected);
+#                its frame left out the round-1 playlists and predates the France rule): shares of PLAYLISTS;
+#                own_plays = own_ns + own_sh (round 3, 2026-12-20: own playlists of the non-sharers and of the
+#                sharers, two strata, each drawn proportional to the owner's plays, pi stored): shares of PLAYS.
+#                Until a stratum's sheet is coded, its shares of plays fall back on `personal` (very imprecise);
+#                friends = friends_resp (round 3: drawn from the respondents' input, proportional to plays, with pi
+#                stored in the sample file; until it is coded the friends' stratum is NOT corrected);
 #                editorial = editorial + pilot (their own frame, as approximated by today's plays)
 #   nonsharers   the respondents' samples, used as DOMAIN estimates: a simple random sample of own playlists is
-#                still one within the non-sharers' playlists; for the samples proportional to plays, pi must be
+#                still one within the non-sharers' playlists; own_plays = own_ns, whose frame is the non-sharers'
+#                own playlists; for the other samples proportional to plays, pi must be
 #                the one of the frame (all respondents' plays): the target dsl_pi_respondents
 #                (compute_dsl_frame_pi()), and the drawn playlists outside the domain stay in the variance with weight 0.
 dsl_sheet_stratum <- c(personal = "personal", personal_ctl = "personal", friends_ctl = "friends", friends_resp = "friends",
-                       editorial = "editorial", pilot = "editorial")
+                       editorial = "editorial", pilot = "editorial", own_ns = "personal", own_sh = "personal")
+# own: simple random sample of own playlists (shares of playlists; fallback for the shares of plays);
+# own_plays: the samples of own playlists proportional to plays, one per design stratum (shares of plays)
 dsl_sheets_by_sample <- list(
   control     = list(own = "personal_ctl", friends = "friends_ctl",  editorial = c("editorial", "pilot")),
-  respondents = list(own = "personal",     friends = "friends_resp", editorial = c("editorial", "pilot")),
-  nonsharers  = list(own = "personal",     friends = "friends_resp", editorial = c("editorial", "pilot")))
+  respondents = list(own = "personal",     friends = "friends_resp", editorial = c("editorial", "pilot"),
+                     own_plays = c("own_ns", "own_sh")),
+  nonsharers  = list(own = "personal",     friends = "friends_resp", editorial = c("editorial", "pilot"),
+                     own_plays = "own_ns"))
 
 # One row per sampled playlist with the hand codes of its title (rules applied, as in the eval sets):
 # sheet, stratum, sample_id, playlist_id, pi (inclusion probability stored at the draw, NA for the older samples),
-# gold_<category> (0/1, NA when contested). All the finalized sheets; each analysis picks its own (dsl_sheets_by_sample).
-# sample_files: the sample files (first draw, round 2, respondents' friends), sample ids unique across them.
+# gold_<category> (0/1, NA when contested), coded (TRUE). All the finalized sheets; each analysis picks its own
+# (dsl_sheets_by_sample).
+# A sheet whose inclusion probabilities are stored (round 3) and that is only partly coded (batches are random
+# parts of a sheet) also gets one row per drawn playlist NOT coded yet, with coded = FALSE and gold NA: the stored
+# probabilities are those of the whole draw, so dsl_total() scales the correction by drawn / coded.
+# sample_files: the sample files (first draw, round 2, round 3), sample ids unique across them.
 build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
   smp <- purrr::map(sample_files, function(f){
     d <- read_csv(f, col_types = cols(.default = "c"))
     if(!"pi" %in% names(d)) d$pi <- NA_character_
-    d |> transmute(sample_id, playlist_id, pi = as.numeric(pi)) }) |> bind_rows() |>
+    if(!"sheet" %in% names(d)) d$sheet <- NA_character_
+    d |> transmute(sample_id, playlist_id, pi = as.numeric(pi), sheet_drawn = sheet) }) |> bind_rows() |>
     # the round-2 file repeats the editorial rows of the first draw: same id, same playlist
     distinct(sample_id, playlist_id, .keep_all = TRUE)
   if(anyDuplicated(smp$sample_id)) stop("a sample id points to two playlists in the sample files")
@@ -70,6 +83,14 @@ build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
   if(!nrow(out)) stop("no validation sheet among the final files")
   if(anyNA(out$playlist_id)) stop(sum(is.na(out$playlist_id)), " coded sample ids are not in the sample files")
   if(anyDuplicated(out$sample_id)) stop("a sample id is coded twice")
+  out <- out |> select(-sheet_drawn) |> mutate(coded = TRUE)
+  todo <- smp |> filter(!is.na(pi), sheet_drawn %in% out$sheet, !sample_id %in% out$sample_id)
+  if(nrow(todo)){
+    message("validation sheets partly coded (drawn playlists without code yet): ",
+            paste(names(table(todo$sheet_drawn)), table(todo$sheet_drawn), collapse = ", "))
+    out <- bind_rows(out, todo |> transmute(sheet = sheet_drawn, stratum = unname(dsl_sheet_stratum[sheet_drawn]),
+                                            sample_id, playlist_id, pi, coded = FALSE))
+  }
   out |> mutate(playlist_id = normid_r(playlist_id))
 }
 
@@ -204,8 +225,11 @@ dsl_gold_in_pop <- function(dsl_gold, pop, sheets, pi = NULL){
     out <- is.na(m$w)
     m$w[out] <- 0
     # outside the domain: contribution exactly 0, whatever the hand code (a contested code, NA, must not make the
-    # unit "not coded" and scale the correction up)
-    for(k in grep("^(an|gold)_", names(m), value = TRUE)) m[[k]][out] <- 0L
+    # unit "not coded" and scale the correction up). A drawn playlist not coded YET stays without code, in the
+    # domain or outside: the scaling drawn / coded must be the one of the whole draw.
+    done <- if("coded" %in% names(m)) m$coded else rep(TRUE, nrow(m))
+    for(k in grep("^an_", names(m), value = TRUE)) m[[k]][out] <- 0L
+    for(k in grep("^gold_", names(m), value = TRUE)) m[[k]][out & done] <- 0L
     attr(m, "n_dropped") <- n_noframe; attr(m, "n_outside") <- sum(out); attr(m, "pi_source") <- "frame"
     return(m)
   }

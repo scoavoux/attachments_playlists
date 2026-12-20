@@ -41,30 +41,73 @@ played_type_populations <- function(played_playlists, production_input_file, pro
   pops
 }
 
+# Design strata of the own playlists, with their hand-coded sample (shares of plays). `sheets$own_plays` names the
+# samples drawn proportional to the owner's plays (round 3), one per design stratum of the frame file (own_ns: the
+# non-sharers' own playlists; own_sh: the sharers'). A stratum whose sheet has hand codes is corrected with it
+# (stored inclusion probabilities); a stratum without codes yet, or a sample without such sheets (control group),
+# falls back on the simple random sample of own playlists `sheets$own` (pi = n / N within the stratum).
+# Own playlists that were not in the frame of the draw (none, unless the plays or the input changed since) are put
+# in the last stratum: stops if they hold more than max_noframe of the own plays.
+played_own_strata <- function(pop, dsl_gold, sheets, round3_frame_file = character(0), max_noframe = 0.01){
+  srs <- function(p){
+    g <- dsl_gold_in_pop(dsl_gold |> mutate(pi = NA_real_), p, sheets$own)   # simple random sample: stored pi not used
+    list(pop = p, gold = g, sheets = sheets$own, pi_source = if(nrow(g)) "population" else "none (not corrected)")
+  }
+  ps <- sheets$own_plays
+  if(!length(ps) || !length(round3_frame_file)) return(list(own = srs(pop)))
+  fr <- read_csv(round3_frame_file, col_types = cols(.default = "c")) |> filter(sheet %in% ps) |>
+    transmute(playlist_id = normid_r(playlist_id), design = sheet)
+  if(anyDuplicated(fr$playlist_id)) stop("an own playlist is in two frames of the round-3 draw")
+  pop <- left_join(pop, fr, by = "playlist_id", relationship = "one-to-one")
+  no_frame <- is.na(pop$design)
+  if(any(no_frame)){
+    message(sprintf("DSL plays, own: %d playlists (%.2f%% of the plays) were not in the frame of the round-3 draw: put in stratum %s",
+                    sum(no_frame), 100 * sum(pop$w[no_frame]) / sum(pop$w), ps[length(ps)]))
+    if(sum(pop$w[no_frame]) > max_noframe * sum(pop$w)) stop("too many own plays outside the frame of the round-3 draw")
+    pop$design[no_frame] <- ps[length(ps)]
+  }
+  out <- purrr::map(setNames(ps, ps), function(sh){
+    p <- pop |> filter(design == sh) |> select(-design)
+    if(!nrow(p)) return(NULL)
+    if(!any(dsl_gold$sheet == sh & dsl_gold$coded)) return(srs(p))
+    g <- dsl_gold_in_pop(dsl_gold, p, sh)
+    list(pop = p, gold = g, sheets = sh, pi_source = attr(g, "pi_source"))
+  })
+  purrr::compact(out)
+}
+
 # DSL-corrected shares of plays by type, for each source and pooled (all played-from; all playlists).
 # sheets: the validation sheets of each source for this sample (dsl_sheets_by_sample). frame_pi: optional table
 # (sheet, playlist_id, pi) of inclusion probabilities in the frame of the draws proportional to plays, for a sample
-# that is a subpopulation of that frame (non-sharers; see R/annotation_dsl.R).
+# that is a subpopulation of that frame (non-sharers; see R/annotation_dsl.R). round3_frame_file: the frames of the
+# round-3 draw (design strata of the own playlists, played_own_strata()).
 summarise_played_type_shares <- function(played_playlists, production_input_file, production_labels, dsl_gold,
                                          sheets = dsl_sheets_by_sample$control, frame_pi = NULL,
+                                         round3_frame_file = character(0),
                                          filename = out_path("played_types_shares.csv")){
   pops <- played_type_populations(played_playlists, production_input_file, production_labels)
-  strata <- purrr::imap(pops, function(p, s){
-    # own playlists: simple random sample, pi = n / N within the population (stored pi not used)
-    g <- if(s == "own") dsl_gold_in_pop(dsl_gold |> mutate(pi = NA_real_), p, sheets[[s]])
-         else dsl_gold_in_pop(dsl_gold, p, sheets[[s]], pi = frame_pi)
-    message(sprintf("DSL plays, %s (%s): %d playlists, %d drawn playlists coded (%d outside the population kept with weight 0, %d dropped); pi from the %s",
-                    s, paste(sheets[[s]], collapse = " + "), nrow(p), nrow(g), attr(g, "n_outside"), attr(g, "n_dropped"),
-                    attr(g, "pi_source")))
-    list(pop = p, gold = g, pi_source = if(nrow(g)) attr(g, "pi_source") else "none (not corrected)")
+  if(!"coded" %in% names(dsl_gold)) dsl_gold$coded <- TRUE
+  # by source, the list of its design strata (one, except the own playlists of a sample with several round-3 sheets)
+  by_source <- purrr::imap(pops, function(p, s){
+    if(s == "own") return(played_own_strata(p, dsl_gold, sheets, round3_frame_file))
+    g <- dsl_gold_in_pop(dsl_gold, p, sheets[[s]], pi = frame_pi)
+    setNames(list(list(pop = p, gold = g, sheets = sheets[[s]],
+                       pi_source = if(nrow(g)) attr(g, "pi_source") else "none (not corrected)")), s)
   })
-  design <- tibble(source = names(strata), sheets = purrr::map_chr(sheets[names(strata)], paste, collapse = " + "),
-                   n_gold = purrr::map_int(strata, ~ nrow(.x$gold)), pi_source = purrr::map_chr(strata, "pi_source"))
-  strata <- purrr::map(strata, ~ .x[c("pop", "gold")])
+  design <- purrr::imap_dfr(by_source, function(l, s) purrr::imap_dfr(l, function(x, nm){
+    k <- if("coded" %in% names(x$gold)) sum(x$gold$coded) else nrow(x$gold)
+    message(sprintf("DSL plays, %s, stratum %s (%s): %d playlists, %d drawn playlists coded, %d drawn not coded yet (%d outside the population kept with weight 0, %d dropped); pi from the %s",
+                    s, nm, paste(x$sheets, collapse = " + "), nrow(x$pop), k, nrow(x$gold) - k,
+                    attr(x$gold, "n_outside") %||% 0L, attr(x$gold, "n_dropped") %||% 0L, x$pi_source))
+    tibble(source = s, stratum = nm, sheets = paste(x$sheets, collapse = " + "), n_gold = k, n_drawn_not_coded = nrow(x$gold) - k,
+           n_playlists = nrow(x$pop), plays = sum(x$pop$w), pi_source = x$pi_source)
+  }))
+  by_source <- purrr::map(by_source, ~ purrr::map(.x, ~ .x[c("pop", "gold")]))
+  flat <- function(src) unname(purrr::list_flatten(unname(by_source[src])))
   res <- bind_rows(
-    purrr::imap(strata, ~ dsl_shares(list(.x)) |> mutate(source = .y)) |> bind_rows(),
-    dsl_shares(strata[c("friends", "editorial")]) |> mutate(source = "others"),
-    dsl_shares(strata) |> mutate(source = "all")) |>
+    purrr::map(setNames(names(by_source), names(by_source)), ~ dsl_shares(flat(.x)) |> mutate(source = .x)) |> bind_rows(),
+    dsl_shares(flat(c("friends", "editorial"))) |> mutate(source = "others"),
+    dsl_shares(flat(names(by_source))) |> mutate(source = "all")) |>
     mutate(source_label = unname(played_sources[source])) |>
     select(source, source_label, everything())
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)

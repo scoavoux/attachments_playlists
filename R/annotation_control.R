@@ -173,37 +173,74 @@ draw_annotation_validation_round2 <- function(input_file, first_sample_file, pla
   dest
 }
 
-# Round-3 validation sample (decision 2026-12-18, notes/sample_switch_plan.md): the main sample is back to the
-# respondents, whose friends' playlists were never coded (the "others" sheet of the first sample was abandoned
-# uncoded, and its frame was the survey without the France rule).
-#   friends_resp  other users' playlists the respondents played from, proportional to plays, without replacement,
-#                 from the annotation input of the "respondents" sample (ALL respondents: the frame of the
-#                 non-sharers' estimates too, which use it as a domain; R/annotation_dsl.R)
-# Drawn once, from the respondents' input, when `draw` is TRUE, and frozen on S3 (delete the object by hand to
-# redraw). Until it has been drawn the target is empty (character(0)).
-# Sample ids: R0001... (in random order).
-draw_annotation_validation_round3 <- function(input_file, sample, draw = FALSE, size = 250, seed = 20261218,
+# Round-3 validation sample (decisions 2026-12-18 and 2026-12-20, notes/sample_switch_plan.md): the main sample is
+# back to the respondents. Three sheets, each drawn proportional to plays, without replacement, with the inclusion
+# probabilities stored in the sample file:
+#   own_ns        own playlists of the NON-SHARERS, by the plays of their owner (250)
+#   own_sh        own playlists of the other respondents (sharers), by the plays of their owner (150)
+#   friends_resp  other users' playlists the respondents played from, by the respondents' plays (100)
+# Why own playlists again: the earlier samples of own playlists (personal, personal_ctl) are simple random samples
+# of playlists, right for shares of playlists but very imprecise for shares of PLAYS, which are concentrated on a
+# few playlists (intervals of +/- 10 to 14 points on the non-sharers' own playlists, run of 2026-12-20).
+# own_ns is the non-sharers' sample; own_ns and own_sh are two strata of the respondents' own playlists.
+# friends_resp is drawn among ALL respondents: the non-sharers use it as a domain (R/annotation_dsl.R).
+# Frames: the "personal" stratum of the respondents' annotation input that its owner played from (favourites
+# excluded), and its "friends" stratum. Drawn once, when `draw` is TRUE, and frozen on S3 with the frame of each
+# sheet (playlist ids, plays and probabilities, no title; delete both objects by hand to redraw). Until then the
+# target is empty (character(0)). These sheets correct the shares of plays; they are NOT part of the samples the
+# annotation strategies are scored on (annotation_validation_samples).
+# Sample ids: R0001... (in random order, sheets mixed).
+round3_frame_key <- function(key) sub("\\.csv$", "_frame.csv", key)
+draw_annotation_validation_round3 <- function(input_file, played_respondents, played_nonsharers, draw = FALSE,
+                                              sizes = c(own_ns = 250, own_sh = 150, friends_resp = 100), seed = 20261220,
                                               key = paste0(annotation_s3_folder, "/inputs/validation_sample_round3.csv"),
                                               dest = "data/annotation/validation/validation_sample_round3.csv"){
   if(s3_exists(key)) return(fetch_s3_file(key, dest))
-  if(sample != "respondents" || !isTRUE(draw)){
-    message("round-3 validation sample: not drawn yet (the \"respondents\" project draws it, once annotation_draw_round3 is TRUE)")
+  if(!isTRUE(draw)){
+    message("round-3 validation sample: not drawn yet (set annotation_draw_round3 to TRUE)")
     return(character(0))
   }
-  inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d"))
-  fr <- filter(inp, stratum == "friends", !is.na(n_plays), n_plays > 0)
-  if(nrow(fr) < size) stop("fewer friends' playlists than the size of the sample")
+  inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d")) |> mutate(playlist_id = normid_r(playlist_id))
+  own_plays <- function(pp) pp$own |> filter(!is_fav, !is.na(pid)) |> mutate(playlist_id = normid_r(pid)) |>
+    filter(!is.na(playlist_id)) |> group_by(playlist_id) |> summarise(n_plays = sum(n_plays), .groups = "drop")
+  ns_ids <- own_plays(played_nonsharers)$playlist_id
+  own <- inp |> filter(stratum == "personal") |> select(-n_plays) |>
+    inner_join(own_plays(played_respondents), by = "playlist_id") |> filter(n_plays > 0) |>
+    mutate(sheet = if_else(playlist_id %in% ns_ids, "own_ns", "own_sh"))
+  fr <- inp |> filter(stratum == "friends", !is.na(n_plays), n_plays > 0) |> mutate(sheet = "friends_resp")
+  frames <- bind_rows(own, fr) |> split(~ sheet)
+  if(!setequal(names(frames), names(sizes))) stop("round 3: a sheet has an empty frame")
   set.seed(seed)
-  j <- sample.int(nrow(fr), size, prob = fr$n_plays)
-  fr$pi <- dsl_inclusion(fr$n_plays, size)   # inclusion probabilities in the frame of the draw, kept with the sample
-  smp <- fr[j, ] |> transmute(stratum = "friends", playlist_id, title, artists, n_plays, pi, draw = row_number(),
-                              frame_n = nrow(fr), frame_plays = sum(fr$n_plays)) |>
+  drawn <- purrr::imap(frames[names(sizes)], function(f, sh){
+    n <- sizes[[sh]]
+    if(nrow(f) < n) stop("round 3, ", sh, ": fewer playlists than the size of the sample")
+    if(anyDuplicated(f$playlist_id)) stop("round 3, ", sh, ": a playlist is twice in the frame")
+    f$pi <- dsl_inclusion(f$n_plays, n)   # inclusion probabilities in the frame of the draw, kept with the sample
+    j <- sample.int(nrow(f), n, prob = f$n_plays)
+    list(frame = f |> select(sheet, playlist_id, n_plays, pi),
+         sample = f[j, ] |> transmute(sheet, stratum, playlist_id, title, artists, n_plays, pi, draw = row_number(),
+                                      frame_n = nrow(f), frame_plays = sum(f$n_plays)))
+  })
+  smp <- purrr::map(drawn, "sample") |> bind_rows() |>
     mutate(.o = sample.int(n())) |> arrange(.o) |>
-    mutate(sample_id = sprintf("R%04d", row_number()), part = "round3", sheet = "friends_resp") |>
+    mutate(sample_id = sprintf("R%04d", row_number()), part = "round3") |>
     select(sample_id, part, sheet, stratum, playlist_id, title, artists, n_plays, pi, draw, frame_n, frame_plays)
-  if(anyNA(smp$pi)) stop("round 3: a drawn playlist has no inclusion probability")
+  if(anyNA(smp$pi) || any(smp$pi <= 0 | smp$pi > 1)) stop("round 3: a drawn playlist has no valid inclusion probability")
+  message("round-3 validation sample drawn: ", paste(names(sizes), table(smp$sheet)[names(sizes)], collapse = ", "),
+          "; playlists in the frames: ", paste(names(sizes), purrr::map_int(drawn, ~ nrow(.x$frame))[names(sizes)], collapse = ", "))
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  frame_file <- round3_frame_key(dest)
+  write_csv(purrr::map(drawn, "frame") |> bind_rows(), frame_file)
   write_csv(smp, dest)
-  initialize_s3()$put_object(Bucket = "scoavoux", Key = key, Body = dest)
+  s3 <- initialize_s3()
+  s3$put_object(Bucket = "scoavoux", Key = round3_frame_key(key), Body = frame_file)   # the frame first: the sample's key marks the draw as done
+  s3$put_object(Bucket = "scoavoux", Key = key, Body = dest)
   dest
+}
+
+# The frames of the round-3 draw (sheet, playlist_id, n_plays, pi), frozen with the sample: they say which design
+# stratum (own_ns, own_sh) each own playlist of the respondents belongs to. Empty until the sample is drawn.
+fetch_round3_frame <- function(sample_file, key = paste0(annotation_s3_folder, "/inputs/validation_sample_round3.csv")){
+  if(!length(sample_file)) return(character(0))
+  fetch_s3_file(round3_frame_key(key), round3_frame_key(sample_file))
 }

@@ -97,11 +97,14 @@ annotation_input_keys <- c(
 annotation_validation_sizes <- c(personal = 1000, friends = 250, editorial = 200, pilot = 50)
 annotation_validation_seed  <- 20261206
 annotation_validation_sheets_r2 <- c("personal_ctl", "friends_ctl", "editorial")   # round-2 sheets
-annotation_validation_sheets_r3 <- "friends_resp"                                  # round-3 sheet (respondents' friends)
+# round-3 sheets (respondents): own playlists of the non-sharers and of the sharers, other users' playlists; all
+# proportional to plays. They correct the shares of plays; the strategies are NOT scored on them.
+annotation_validation_sheets_r3 <- c("own_ns", "own_sh", "friends_resp")
 # The round-3 sample is drawn once and frozen. Set to TRUE only when the respondents' input is complete: titles of
 # the playlists they played from fetched (scripts/list_missing_played_playlists.R, then the API fetch) and the
-# input rebuilt. Until then nothing is drawn and the friends' stratum of the respondents is not corrected.
-annotation_draw_round3 <- FALSE
+# input rebuilt. Until then nothing is drawn; until its sheets are coded, the respondents' and non-sharers' shares
+# of plays are corrected with the older simple random sample (own playlists) or not at all (other users').
+annotation_draw_round3 <- TRUE
 # Annotation strategies (R/annotation_strategies.R), scored on the search set (tuning: annotation_strategy_scores)
 # and on every validation sample (annotation_validation_scores, the numbers the paper reports).
 # Predictions are FETCHED from S3 (records_w3/playlists_annotations_gold/predictions/)
@@ -363,11 +366,15 @@ global_targets <- list(
                                     format = "file", repository = "local"),
   tar_target(annotation_validation_sheets_round2, write_annotation_validation_sheets(annotation_validation_sample_round2),
                                     format = "file", repository = "local"),
-  # Round 3 (2026-12-18): friends' playlists of the respondents (sheet friends_resp), drawn once from the respondents'
-  # input when annotation_draw_round3 is TRUE (nothing until then)
-  tar_target(annotation_validation_sample_round3, draw_annotation_validation_round3(annotation_production_input_respondents, "respondents",
-                                                                                    draw = annotation_draw_round3),
+  # Round 3 (2026-12-20, R/annotation_control.R): own playlists of the non-sharers (own_ns, 250) and of the sharers
+  # (own_sh, 150), other users' playlists played by the respondents (friends_resp, 100), all proportional to plays;
+  # drawn once from the respondents' input when annotation_draw_round3 is TRUE (nothing until then)
+  tar_target(annotation_validation_sample_round3, draw_annotation_validation_round3(
+                                      annotation_production_input_respondents, played_playlists_respondents,
+                                      played_playlists_nonsharers, draw = annotation_draw_round3),
                                     format = "file", repository = "local", cue = tar_cue("always")),
+  tar_target(annotation_validation_frame_round3, fetch_round3_frame(annotation_validation_sample_round3),
+                                    format = "file", repository = "local"),
   tar_target(annotation_validation_sheets_round3, if(length(annotation_validation_sample_round3))
                                       write_annotation_validation_sheets(annotation_validation_sample_round3) else character(0),
                                     format = "file", repository = "local"),
@@ -377,7 +384,8 @@ global_targets <- list(
   # Double coding by a second coder on a subsample (R/annotation_double_coding.R): the subsample (frozen on S3); the
   # agreement is computed per sample, on the sheets that correct its shares
   tar_target(annotation_double_coding_files, draw_double_coding_sample(
-                                      annotation_validation_final[!grepl("friends_resp", basename(annotation_validation_final))]),
+                                      annotation_validation_final[!sub("^validation_(.*)_coder1_final\\.csv$", "\\1", basename(annotation_validation_final)) %in%
+                                                                  annotation_validation_sheets_r3]),   # round 3 is not double-coded
                                     format = "file", repository = "local"),
   tar_target(annotation_validation_eval_files, purrr::map_chr(seq_along(annotation_validation_final), function(i){
                                       sh <- sub("^validation_(.*)_coder1_final\\.csv$", "\\1", basename(annotation_validation_final[i]))   # names are lost when a file target is reloaded
@@ -597,7 +605,8 @@ sample_targets <- tar_map(
                            format = "rds", repository = "local"),
   st(played_type_shares,   summarise_played_type_shares(played_playlists, annotation_production_input,
                                                         annotation_production_labels, dsl_gold,
-                                                        sheets = dsl_sheets_by_sample[[sample]], frame_pi = frame_pi),
+                                                        sheets = dsl_sheets_by_sample[[sample]], frame_pi = frame_pi,
+                                                        round3_frame_file = annotation_validation_frame_round3),
                            format = "rds", repository = "local"),
   st(gg_played_type_shares, plot_played_type_shares(played_type_shares), repository = "local", format = "file"),
   st(playlist_types_numbers, bind_rows(misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,
