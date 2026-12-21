@@ -31,19 +31,15 @@ sharing_user_groups <- function(user_groups){
 sharing_level_name <- function(l) paste0("users_", gsub(" ", "_", as.character(l)))
 
 # Survey controls of the models without the number of playlists (m_demo): household size, age, and the number of
-# children as a category, the blank answer kept apart from 0 (decision of the design, T1b). The answer file does not
-# say whether a blank was "not asked" or "not answered"; a blank of someone who lives alone is most likely the
-# survey skipping the question (blank_household1), a blank in a larger household (or with the household size
-# missing) a non-answer (blank). sharing_kids_by_household() gives the counts behind that reading.
-# When EVERY respondent living alone has a blank (a skip of the question), blank_household1 is the same people as
-# household size 1: its column is collinear with the household columns and sharing_design() drops it (with a
-# message), its effect absorbed by the household size. The six classes are kept so that the data, not the code,
-# decide.
+# children as a category. A blank that the questionnaire routed (living alone, or two people living as a couple:
+# survey_kids_routed_zero()) is no child; the other blanks (question not shown because the marital situation is
+# blank or refused) are a class of their own, "blank". The level blank_household1 is kept in the list but is no
+# longer filled (sharing_design() drops empty levels).
 sharing_kids_levels <- c("0", "1", "2", "3+", "blank_household1", "blank")
 sharing_demo_vars <- function(survey){
   v <- sharing_survey_vars(survey)   # checks the values of the household and children questions, and the birth year
   kids <- as.character(survey$E_nKids_household)
-  v$kids_cat <- factor(case_when((is.na(kids) | kids == "") & v$household %in% "1" ~ "blank_household1",
+  v$kids_cat <- factor(case_when(survey_kids_routed_zero(survey) ~ "0",
                                  is.na(kids) | kids == "" ~ "blank", kids %in% c("3", "4 et +") ~ "3+", TRUE ~ kids),
                        levels = sharing_kids_levels)
   v

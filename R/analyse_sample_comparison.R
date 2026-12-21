@@ -227,7 +227,7 @@ compare_samples <- function(numbers, filename = out_path("sample_comparison.csv"
 #               playlists of the type (fractional logit) on makers; share of own-playlist plays of the type
 #               (fractional logit) on users with >= 1 such play, and >= 20 (sensitivity). Specifications m0, m_demo
 #               (paying offer, age, household size, children as a category with the blank answers apart from 0:
-#               blank_household1 when living alone, blank otherwise; NO number of playlists), m_sens
+#               routed blanks = 0, other blanks a class of their own; NO number of playlists), m_sens
 #               (m_demo + log(1 + playlists NOT of the type)), all on the users with every m_demo variable. Robust
 #               (HC1) standard errors; average differences against 1 user (ame, in proportion: 0.05 = 5 points).
 #   pooled      pooled shares of playlists and of plays by group, bootstrap over users (B; stratified by declared
@@ -244,12 +244,25 @@ compare_samples <- function(numbers, filename = out_path("sample_comparison.csv"
 #   interaction declared users x household size, likelihood-ratio test per type;
 #   kids_by_household  counts of the children answer by household size (is a blank a skip for people living alone?);
 #   params      bootstrap sizes, trim threshold, users in the models, draws used / failed (also _params.csv).
-# Survey variables: E_nPeople_household (1, 2, 3, 4, "5 et +"), E_nKids_household (blank = not asked or not
-# answered: counted as no child, with an indicator, in m3; a category of its own in m_demo), E_birth_year (age in 2023).
+# Survey variables: E_nPeople_household (1, 2, 3, 4, "5 et +"), E_nKids_household (a blank routed by the
+# questionnaire is no child, see survey_kids_routed_zero(); another blank is counted as no child, with an indicator,
+# in m3, and is a category of its own in m_demo), E_birth_year (age in 2023).
 # Birth year: a year outside birth_years (default 1920 to 2010: aged 13 to 103 in 2023), or not a number, is taken as
 # a sentinel or a typing error and set to NA (the respondent leaves the models with age), with a message giving the
 # count; more than max_bad_birth (default 5%) of the non-blank answers outside the range stops: the coding of the
 # question would have changed, to look at before any model.
+# Children question, routing of the questionnaire (checked 2026-12-21 on counts of blanks by household size and
+# marital situation; the dictionary on S3 gives labels only): the question was not shown to respondents who live
+# alone, nor to those in a household of two who live with their partner: a blank there means no child (all 2,877
+# and 2,687 such respondents have a blank, none of the single or not-cohabiting in a household of two). It was not
+# shown either when the marital situation is blank or "Ne souhaite pas répondre" (about 530 respondents, every
+# household size): those blanks stay unknown. TRUE = blank that is a routed zero.
+survey_kids_routed_zero <- function(survey){
+  if(!"E_marital_situation" %in% names(survey)) stop("the survey table has no E_marital_situation: needed to read blanks of the children question")
+  kids <- as.character(survey$E_nKids_household); hh <- as.character(survey$E_nPeople_household)
+  (is.na(kids) | kids == "") & (hh %in% "1" | (hh %in% "2" & as.character(survey$E_marital_situation) %in% "En couple, sous le même toit"))
+}
+
 sharing_survey_vars <- function(survey, birth_years = c(1920, 2010), max_bad_birth = .05){
   kids <- as.character(survey$E_nKids_household)
   bad <- function(v, ok) setdiff(unique(v[!is.na(v) & v != ""]), ok)
@@ -266,11 +279,14 @@ sharing_survey_vars <- function(survey, birth_years = c(1920, 2010), max_bad_bir
       stop(sprintf("survey: %d of %d birth years outside %d-%d: check the coding of E_birth_year", sum(out), sum(given), birth_years[1], birth_years[2]))
     by[out] <- NA_integer_
   }
+  # computed before tibble(): inside it, `kids` would be the logical column defined just above (that made the
+  # indicator always FALSE until 2026-12-21)
+  kids_missing <- (is.na(kids) | kids == "") & !survey_kids_routed_zero(survey)
   tibble(hashed_id = survey$hashed_id,
          household = factor(as.character(survey$E_nPeople_household), levels = c("1", "2", "3", "4", "5 et +"),
                             labels = c("1", "2", "3", "4", "5+")),
          kids = !is.na(kids) & kids %in% c("1", "2", "3", "4 et +"),
-         kids_missing = is.na(kids) | kids == "",
+         kids_missing = kids_missing,
          age = 2023 - by)
 }
 

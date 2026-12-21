@@ -41,6 +41,7 @@ make_world <- function(n = 3000, seed = 1, p_single = .06, fp_rate = .02, fn_rat
   hh <- sample(c("1", "2", "3", "4", "5 et +"), n, TRUE, prob = c(.25, .3, .2, .15, .1))
   kids <- ifelse(hh == "1", "", sample(c("0", "1", "2", "3", "4 et +", ""), n, TRUE, prob = c(.4, .2, .2, .08, .02, .1)))
   survey <- tibble(hashed_id = ids, E_nPeople_household = hh, E_nKids_household = kids,
+                   E_marital_situation = sample(c("Célibataire", "En couple, sous le même toit", ""), n, TRUE),
                    E_birth_year = as.character(sample(1950:2005, n, TRUE)))
   n_pl <- ifelse(runif(n) < .08, 0L, 1L + rpois(n, 8))
   pl <- tibble(hashed_id = rep(ids, n_pl)) %>% group_by(hashed_id) %>% mutate(k = row_number()) %>% ungroup() %>%
@@ -242,9 +243,17 @@ cv5 <- mk_cov(600, 19) %>% mutate(kids_cat = factor(ifelse(household == "1", "bl
 ds5 <- quiet(sharing_design(cv5, sharing_specs$m_demo, c("1", "2", "3", "more than 3")))
 check("A20g blank_household1 = household 1: its column is dropped (and the empty level 3+), the declared-users columns kept",
       setequal(ds5$dropped, c("kids_catblank_household1", "kids_cat3+")) && all(paste0("users_f", c("2", "3", "more than 3")) %in% colnames(ds5$X)))
-sv <- tibble(hashed_id = paste0("s", 1:100), E_nPeople_household = "2", E_nKids_household = "0",
+sv <- tibble(hashed_id = paste0("s", 1:100), E_nPeople_household = "2", E_nKids_household = "0", E_marital_situation = "Célibataire",
              E_birth_year = c("0", "9999", "abc", "", as.character(sample(1950:2000, 96, TRUE))))
 svv <- quiet(sharing_survey_vars(sv))
+# children question: routed blanks (living alone; two people living as a couple) are no child, other blanks stay blank
+sk <- tibble(hashed_id = paste0("k", 1:6), E_nPeople_household = c("1", "2", "2", "2", "3", "3"), E_nKids_household = c("", "", "", "", "", "2"),
+             E_marital_situation = c("Célibataire", "En couple, sous le même toit", "Ne souhaite pas répondre", "", "En couple, sous le même toit", "Célibataire"),
+             E_birth_year = "1980")
+skv <- quiet(sharing_demo_vars(sk))
+check("A20k children: blank is 0 when living alone or two living as a couple, blank otherwise; kids_missing follows",
+      identical(as.character(skv$kids_cat), c("0", "0", "blank", "blank", "blank", "2")) &&
+        identical(skv$kids_missing, c(FALSE, FALSE, TRUE, TRUE, TRUE, FALSE)))
 check("A20h birth year outside 1920-2010 or not a number: age NA; a blank stays NA; over 5% such stops",
       sum(is.na(svv$age)) == 4 && all(!is.na(svv$age[5:100])) &&
         inherits(tryCatch(quiet(sharing_survey_vars(mutate(sv, E_birth_year = c(rep("1800", 10), E_birth_year[11:100])))), error = function(e) e), "error"))
@@ -534,8 +543,11 @@ if(show_old("R/analyse_sample_comparison.R", old_sc)){
   old_st <- quiet(old_env2$analyse_sharing_types(W$playlists, W$users, W$user_groups, W$survey))
   old_mn <- old_env2$misc_sharing_types(old_st)
   jn <- inner_join(old_mn, mn, by = "name")
-  check(sprintf("A47 the %d misc names of commit %s are all still produced, with the same values", nrow(old_mn), pinned),
-        nrow(old_mn) > 0 && nrow(jn) == nrow(old_mn) && isTRUE(all.equal(jn$value.x, jn$value.y)))
+  # m3 is left out of the comparison of values: its blank-children indicator was always FALSE at that commit (fixed 2026-12-21)
+  same <- !grepl("^sharing_m3_", jn$name)
+  check(sprintf("A47 the %d misc names of commit %s are all still produced, with the same values (m3 apart: indicator fixed)", nrow(old_mn), pinned),
+        nrow(old_mn) > 0 && nrow(jn) == nrow(old_mn) && isTRUE(all.equal(jn$value.x[same], jn$value.y[same])) &&
+          !isTRUE(all.equal(jn$value.x[!same], jn$value.y[!same])))
 } else skip("A47 misc names against the pinned commit", paste("git object", pinned, "not available"))
 
 # Part B: first names ------
