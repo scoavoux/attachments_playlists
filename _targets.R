@@ -235,6 +235,20 @@ sorting_params <- list(
   renewal_like_months = 0.5,    # renewal "active": share of active months with >= 1 like >= this ...
   renewal_new_pl = 1            # ... or >= this many new playlists per active year
 )
+# First names in `person` playlists (R/analyse_first_names.R; decided 2026-12-21): the INSEE national
+# first-names file ("Fichier des prénoms", edition of 16 July 2026, births in France 1900-2025; page
+# https://www.insee.fr/fr/statistiques/8595130), public open data downloaded by the target first_names_file to
+# data/first_names/ (git-ignored, never committed). Lookup: names with >= min_births births in total and >= min_chars
+# letters, minus a stop list of names that are common words in music titles and the kinship / self words (both
+# documented in R/analyse_first_names.R).
+# (If the server cannot reach insee.fr, the alternative is a frozen copy of the zip on S3, fetched like the other inputs.)
+first_names_url  <- "https://www.insee.fr/fr/statistiques/fichier/8595130/prenoms-2025-nat_csv.zip"
+first_names_dest <- "data/first_names/prenoms-2025-nat_csv.zip"
+# md5 of the 2025 edition: a downloaded file with another md5 stops the run (INSEE replaced it); to accept a new
+# edition, check it and put its md5 here (or NULL: no check)
+first_names_md5  <- "526e0d878161879ec059e0d1b046e3ca"
+first_names_params <- list(min_births = 2000, min_chars = 3,
+                           stop_words = first_names_stop_default, never = first_names_never_default)
 # Hook: CSV (hashed_id, regime_qual) mapping interviewees to panel ids, if it
 # exists (unknown). Then add a target validate_regimes_interviews() to the sample's targets.
 interviewee_map_file <- NULL
@@ -428,6 +442,17 @@ global_targets <- list(
                                                    c(annotation_validation_sample, annotation_validation_sample_round2,
                                                      annotation_validation_sample_round3))),
   tar_target(no_frame,              NULL, format = "rds"),   # frame of a sample that is its own frame (see sample_values)
+
+  # First names (R/analyse_first_names.R): the INSEE file (downloaded, stops with a message on failure) and the lookup
+  tar_target(first_names_file,      download_first_names(first_names_url, first_names_dest, md5 = first_names_md5),
+                                    format = "file", repository = "local"),
+  tar_target(first_names,           build_first_names_lookup(first_names_file, first_names_params$min_births,
+                                                             first_names_params$min_chars, first_names_params$stop_words,
+                                                             first_names_params$never, url = first_names_url),
+                                    format = "rds", repository = "local"),
+  # sensitivity: min_births 500 and 10,000, and no stop list (first_names_sensitivity_<sample>)
+  tar_target(first_names_variants,  build_first_names_variants(first_names_file, first_names_params, url = first_names_url),
+                                    format = "rds", repository = "local"),
 
   # Genre diversity of playlists (R/analyse_genre_diversity.R): per playlist, all users ------
   tar_target(playlist_genre_counts_dir, make_playlist_genre_counts(playlists_raw_all),   # ids only: annotation updates do not rerun it
@@ -680,7 +705,42 @@ sample_targets <- tar_map(
                                                        min_plays_liked = liked_listening_min_plays),
                            repository = "local"),
   # types of own playlists by declared number of users (NULL where no user declares several)
-  st(sharing_types,        if(is.null(survey_s)) NULL else analyse_sharing_types(playlists, users, user_groups, survey_s),
+  # (step 1 of notes/person_sharing_test.md: models without the total number of playlists, pooled shares, contrasts
+  # with the other types, cells, excess share; R/analyse_sharing.R)
+  st(sharing_types,        if(sample != "respondents") NULL else analyse_sharing_types(playlists, users, user_groups, survey_s,
+                                                                                         played_own = played_playlists$own),
+                           format = "rds", repository = "local"),
+  # the same comparison on hand codes (sheet personal as two domains, clustered by title; plays from own_ns / own_sh),
+  # confusion counts, "at least one" under classifier error, content of the playlists: respondents only
+  st(sharing_types_dsl,    if(sample != "respondents") NULL else
+                             dsl_sharing_difference(playlists, dsl_gold, user_groups, played_playlists, annotation_production_input,
+                                                    annotation_production_labels, annotation_validation_frame_round3,
+                                                    sheets = dsl_sheets_by_sample[[sample]]),
+                           format = "rds", repository = "local"),
+  st(sharing_confusion,    if(sample != "respondents") NULL else
+                             count_sharing_confusion(playlists, dsl_gold, user_groups,
+                                                     sheets = c(dsl_sheets_by_sample[[sample]]$own, dsl_sheets_by_sample[[sample]]$own_plays)),
+                           format = "rds", repository = "local"),
+  st(type_prevalence_sim_by_sharing, if(sample != "respondents") NULL else
+                             simulate_type_prevalence_by_group(playlists, dsl_gold, user_groups, sheets = dsl_sheets_by_sample[[sample]]$own),
+                           format = "rds", repository = "local"),
+  st(sharing_content,      if(sample != "respondents") NULL else
+                             summarise_sharing_content(playlists, user_groups, playlist_membership_file, favorites, like_clicks_file,
+                                                       genre_counts_dir = playlist_genre_counts_dir, genre_min_tracks = genre_div_min_tracks),
+                           format = "rds", repository = "local"),
+  # Recurring first names in `person` playlists (R/analyse_first_names.R): counts per account (no name, no title),
+  # the sample's summary, the check on hand codes (counts), and against declared users (respondents only)
+  st(first_name_accounts,  first_name_accounts_table(playlists, played_playlists$own, first_names)),
+  st(first_names_summary,  summarise_first_names(first_name_accounts, first_names), repository = "local"),
+  st(first_names_gold_check, first_names_gold_counts(playlists, dsl_gold, first_names,
+                                                     sheets = c(dsl_sheets_by_sample[[sample]]$own, dsl_sheets_by_sample[[sample]]$own_plays)),
+                           repository = "local"),
+  st(first_names_sensitivity, first_names_sensitivity(playlists, played_playlists$own, dsl_gold,
+                                                      c(list(main = first_names), first_names_variants),
+                                                      sheets = c(dsl_sheets_by_sample[[sample]]$own, dsl_sheets_by_sample[[sample]]$own_plays)),
+                           format = "rds", repository = "local"),
+  st(first_names_sharing,  if(sample != "respondents") NULL else
+                             analyse_first_names_sharing(first_name_accounts, users, user_groups, survey_s),
                            format = "rds", repository = "local"),
   socdem_sample_targets,
 
@@ -699,7 +759,10 @@ sample_targets <- tar_map(
                              playlist_types_numbers = playlist_types_numbers, sample_numbers = sample_numbers,
                              headline_numbers = misc_headline(headline_by_group),
                              double_coding_numbers = misc_double_coding(annotation_double_coding_agreement),
-                             sharing_numbers = misc_sharing_types(sharing_types))),
+                             sharing_numbers = misc_sharing_types(sharing_types, sharing_types_dsl, sharing_confusion,
+                                                                  type_prevalence_sim_by_sharing, sharing_content),
+                             first_names_numbers = misc_first_names(first_names_summary, first_names_sharing,
+                                                                    first_names_gold_check))),
   st(misc_numbers_csv,     write_misc_numbers(misc_numbers), repository = "local", format = "file")
 )
 
@@ -708,5 +771,12 @@ list(
   sample_targets,
   # the numbers of the three samples side by side (output/all/sample_comparison.csv)
   tar_combine(sample_comparison, sample_targets[["misc_numbers"]],
-              command = compare_samples(list(!!!.x)), repository = "local")
+              command = compare_samples(list(!!!.x)), repository = "local"),
+  # `person` playlists in the control group side by side with respondents, single users and sharers, within paying
+  # offer and size of the collection; respondents who are also in the control sample (output/all/sharing_control_strata*.csv;
+  # notes/person_sharing_test.md T5). Outside the samples' flows: the control flow stays independent of the survey.
+  # Its figures to quote are in output/all/sharing_control_numbers.csv (name, value, description), not in misc_numbers.
+  tar_target(sharing_control_strata, summarise_sharing_control_strata(playlists_control, playlists_respondents, users_all,
+                                                                       user_groups_respondents),
+             format = "rds", repository = "local")
 )

@@ -50,8 +50,9 @@ dsl_sheets_by_sample <- list(
                      own_plays = "own_ns"))
 
 # One row per sampled playlist with the hand codes of its title (rules applied, as in the eval sets):
-# sheet, stratum, sample_id, playlist_id, pi (inclusion probability stored at the draw, NA for the older samples),
-# gold_<category> (0/1, NA when contested), coded (TRUE). All the finalized sheets; each analysis picks its own
+# sheet, stratum, sample_id, title_id (one per coded title of a sheet: a title can be drawn under several sample ids,
+# a cluster for the variance; added 2026-12-21), playlist_id, pi (inclusion probability stored at the draw, NA for
+# the older samples), gold_<category> (0/1, NA when contested), coded (TRUE). All the finalized sheets; each analysis picks its own
 # (dsl_sheets_by_sample).
 # A sheet whose inclusion probabilities are stored (round 3) and that is only partly coded (batches are random
 # parts of a sheet) also gets one row per drawn playlist NOT coded yet, with coded = FALSE and gold NA: the stored
@@ -76,8 +77,9 @@ build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
       (\(d) if(anyDuplicated(d$title_norm)) stop(sh, ": a normalized title is on two rows of ", basename(f)) else d)() |>
       (\(d) if(anyNA(d$sample_ids) || any(!nzchar(str_trim(d$sample_ids)))) stop(sh, ": rows without sample id") else d)() |>
       apply_decisions(no_corr) |> set_contested() |>
+      mutate(title_id = paste0(sh, ":", row_number())) |>   # one coded title of the sheet (a cluster of drawn playlists)
       separate_rows(sample_ids, sep = "\\s+") |> filter(sample_ids != "") |>
-      transmute(sheet = sh, stratum = dsl_sheet_stratum[[sh]], sample_id = sample_ids, title_coded = title_norm,
+      transmute(sheet = sh, stratum = dsl_sheet_stratum[[sh]], sample_id = sample_ids, title_coded = title_norm, title_id,
                 across(all_of(annotation_categories), ~ .x, .names = "gold_{.col}")) |>
       left_join(smp, by = "sample_id", relationship = "many-to-one")
   }) |> bind_rows()
@@ -96,7 +98,8 @@ build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
     message("validation sheets partly coded (drawn playlists without code yet): ",
             paste(names(table(todo$sheet_drawn)), table(todo$sheet_drawn), collapse = ", "))
     out <- bind_rows(out, todo |> transmute(sheet = sheet_drawn, stratum = unname(dsl_sheet_stratum[sheet_drawn]),
-                                            sample_id, playlist_id, pi, coded = FALSE))
+                                            sample_id, title_id = paste0(sheet_drawn, ":drawn:", sample_id),
+                                            playlist_id, pi, coded = FALSE))
   }
   out |> mutate(playlist_id = normid_r(playlist_id))
 }

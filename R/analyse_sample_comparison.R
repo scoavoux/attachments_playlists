@@ -216,31 +216,72 @@ compare_samples <- function(numbers, filename = out_path("sample_comparison.csv"
 #                m3  + children in the household, and an indicator for the question left blank
 #              odds ratios with 95% Wald intervals; the average difference in probability against 1 user
 #              (ame: mean predicted probability with everyone set to the level, minus the same with everyone at 1).
+#              m1 to m3 HOLD THE TOTAL NUMBER OF PLAYLISTS FIXED, and the total contains the outcome (column
+#              holds_total_fixed; notes/person_sharing_test.md section 3.2): kept for the record, not for reading
+#              how far a type stands apart. The specifications to read are in `fits` below.
 #   household  number of makers by declared users x household size (the question may be misread by members of a
 #              family offer: a respondent who lives alone and declares several users is a flag of that).
+# Step 1 of notes/person_sharing_test.md (2026-12-21; functions in R/analyse_sharing.R), on the respondents with an
+# answer (sharing_user_table(): one row per user and type, non-makers included):
+#   fits        "has at least one" (logit) on all respondents (non-makers = 0) and on makers; share of labelled
+#               playlists of the type (fractional logit) on makers; share of own-playlist plays of the type
+#               (fractional logit) on users with >= 1 such play, and >= 20 (sensitivity). Specifications m0, m_demo
+#               (paying offer, age, household size, children as a category with the blank answers apart from 0:
+#               blank_household1 when living alone, blank otherwise; NO number of playlists), m_sens
+#               (m_demo + log(1 + playlists NOT of the type)), all on the users with every m_demo variable. Robust
+#               (HC1) standard errors; average differences against 1 user (ame, in proportion: 0.05 = 5 points).
+#   pooled      pooled shares of playlists and of plays by group, bootstrap over users (B; stratified by declared
+#               users for one level and the differences between levels, plain where the mix of groups matters), and
+#               for plays without the top 1% of users by plays; differences against 1 user and several against single;
+#   excess      excess share and count share (share of the type's playlists / plays owned by sharers), plain bootstrap;
+#   excess_model  the excess share on m0 and m_demo (sharers' predicted share at 1 declared user), plain bootstrap
+#               (B_contrast draws refitted);
+#   contrasts   `person` against each other type, difference of log odds ratios and of ame per level, m0 and
+#               m_demo, has1 (all), share of playlists (makers), share of plays (>= 1 play), bootstrap over users
+#               (B_contrast; failed draws counted, interval NA above 5% failed);
+#   cells       declared users x household x children, `person` only, shares not shown under min_cell (stability);
+#   pay_offer   every type by declared users and paying offer (shares not shown under min_cell);
+#   interaction declared users x household size, likelihood-ratio test per type;
+#   kids_by_household  counts of the children answer by household size (is a blank a skip for people living alone?);
+#   params      bootstrap sizes, trim threshold, users in the models, draws used / failed (also _params.csv).
 # Survey variables: E_nPeople_household (1, 2, 3, 4, "5 et +"), E_nKids_household (blank = not asked or not
-# answered: counted as no child, with an indicator), E_birth_year (age in 2023).
-sharing_survey_vars <- function(survey){
+# answered: counted as no child, with an indicator, in m3; a category of its own in m_demo), E_birth_year (age in 2023).
+# Birth year: a year outside birth_years (default 1920 to 2010: aged 13 to 103 in 2023), or not a number, is taken as
+# a sentinel or a typing error and set to NA (the respondent leaves the models with age), with a message giving the
+# count; more than max_bad_birth (default 5%) of the non-blank answers outside the range stops: the coding of the
+# question would have changed, to look at before any model.
+sharing_survey_vars <- function(survey, birth_years = c(1920, 2010), max_bad_birth = .05){
   kids <- as.character(survey$E_nKids_household)
   bad <- function(v, ok) setdiff(unique(v[!is.na(v) & v != ""]), ok)
   if(length(b <- bad(as.character(survey$E_nPeople_household), c("1", "2", "3", "4", "5 et +"))))
     stop("unexpected values of E_nPeople_household: ", paste(b, collapse = ", "))
   if(length(b <- bad(kids, c("0", "1", "2", "3", "4 et +")))) stop("unexpected values of E_nKids_household: ", paste(b, collapse = ", "))
+  by_raw <- trimws(as.character(survey$E_birth_year))
+  given <- !is.na(by_raw) & by_raw != ""
+  by <- suppressWarnings(as.integer(by_raw))
+  out <- given & (is.na(by) | by < birth_years[1] | by > birth_years[2])
+  if(any(out)){
+    message(sprintf("survey: %d birth years outside %d-%d or not a number set to NA", sum(out), birth_years[1], birth_years[2]))
+    if(sum(out) > max_bad_birth * sum(given))
+      stop(sprintf("survey: %d of %d birth years outside %d-%d: check the coding of E_birth_year", sum(out), sum(given), birth_years[1], birth_years[2]))
+    by[out] <- NA_integer_
+  }
   tibble(hashed_id = survey$hashed_id,
          household = factor(as.character(survey$E_nPeople_household), levels = c("1", "2", "3", "4", "5 et +"),
                             labels = c("1", "2", "3", "4", "5+")),
          kids = !is.na(kids) & kids %in% c("1", "2", "3", "4 et +"),
          kids_missing = is.na(kids) | kids == "",
-         age = 2023 - suppressWarnings(as.integer(survey$E_birth_year)))
+         age = 2023 - by)
 }
 
-analyse_sharing_types <- function(playlists, users, user_groups, survey, filename = out_path("sharing_types.csv")){
+analyse_sharing_types <- function(playlists, users, user_groups, survey, played_own = NULL, B = 500, B_contrast = 500,
+                                  seed = 20261221, min_cell = 20, filename = out_path("sharing_types.csv")){
   ug <- user_groups %>% filter(!is.na(account_users))
   if(!nrow(ug) || n_distinct(ug$single_user) < 2){
     message("sharing analysis: this sample has no variation in the declared number of users")
     return(NULL)
   }
-  long <- personal_types_long(playlists)
+  long <- personal_types_long(playlists) %>% distinct(hashed_id, pid, category, .keep_all = TRUE)   # a playlist on two rows counts once
   u <- long %>% group_by(hashed_id, category) %>% summarize(has = any(value == 1), n_type = sum(value == 1), .groups = "drop") %>%
     left_join(long %>% group_by(hashed_id) %>% summarize(n_pl = n_distinct(pid), .groups = "drop"), by = "hashed_id") %>%
     inner_join(ug, by = "hashed_id") %>%
@@ -279,19 +320,220 @@ analyse_sharing_types <- function(playlists, users, user_groups, survey, filenam
   }
   models <- purrr::map_dfr(split(u, u$category), function(d)
     purrr::imap_dfr(specs, function(f, s){ r <- fit(d, f); if(is.null(r)) NULL else mutate(r, category = d$category[1], spec = s) })) %>%
-    select(category, spec, term, everything())
-  res <- list(by_users = by_users, models = models, household = household, n_makers = nrow(makers), n_makers_with_answer = n_before)
+    select(category, spec, term, everything()) %>%
+    mutate(holds_total_fixed = spec %in% c("m1", "m2", "m3"))
+
+  # Step 1 (R/analyse_sharing.R): all respondents with an answer, one row per user and type
+  d <- sharing_user_table(playlists, users, user_groups, survey, played_own)
+  dm <- d[complete.cases(d[, c("pay_offer", "age", "household")]), ]   # every m_demo variable: the same users in every specification
+  message(sprintf("sharing analysis, step 1: %d respondents with an answer, %d with every variable of m_demo (%d makers)",
+                  n_distinct(d$hashed_id), n_distinct(dm$hashed_id), n_distinct(dm$hashed_id[dm$maker])))
+  fits <- bind_rows(sharing_fit_table(dm, "has1", "all"),
+                    sharing_fit_table(dm[dm$maker, ], "has1", "makers"),
+                    sharing_fit_table(dm[dm$maker, ], "share_pl", "makers"),
+                    sharing_fit_table(dm[dm$plays_tot >= 1, ], "share_plays", "plays_ge1"),
+                    sharing_fit_table(dm[dm$plays_tot >= 20, ], "share_plays", "plays_ge20"))
+  pooled <- sharing_pooled(d, B, seed)
+  t0 <- Sys.time()
+  contrasts <- sharing_contrasts(dm, B_contrast, seed)
+  excess_model <- sharing_excess_model(dm, B_contrast, seed)
+  message(sprintf("sharing analysis: contrasts and excess on models, %d draws, %.0f s", B_contrast, as.numeric(Sys.time() - t0, units = "secs")))
+  cells <- sharing_cells(d, min_cell)
+  pay <- sharing_pay_offer(d, min_cell)
+  interaction <- sharing_interaction(dm)
+  kids <- sharing_kids_by_household(d)
+  # per-user descriptive by group: has at least one / two, mean of the per-user shares (the "typical user")
+  per_user <- bind_rows(d %>% mutate(group = sharing_level_name(users_f)), d %>% mutate(group = sharing)) %>%
+    group_by(group, category) %>%
+    summarize(n_users = n(), n_makers = sum(maker), share_users_has1 = mean(has1), share_users_has2 = mean(has2),
+              share_makers_has1 = if(any(maker)) mean(has1[maker]) else NA_real_,
+              share_makers_has2 = if(any(maker)) mean(has2[maker]) else NA_real_,
+              mean_share_pl = if(any(maker)) mean(share_pl, na.rm = TRUE) else NA_real_, n_users_plays = sum(plays_tot > 0),
+              mean_share_plays = if(any(plays_tot > 0)) mean(share_plays, na.rm = TRUE) else NA_real_, .groups = "drop")
+  nf <- function(x) if(is.null(x) || !nrow(x)) NA_real_ else max(x$n_failed)
+  res <- list(by_users = by_users, models = models, household = household, n_makers = nrow(makers), n_makers_with_answer = n_before,
+              per_user = per_user, fits = fits, pooled = pooled$shares, excess = pooled$excess, excess_model = excess_model,
+              contrasts = contrasts, cells = cells, pay_offer = pay, interaction = interaction, kids_by_household = kids,
+              params = list(B = B, B_contrast = B_contrast, seed = seed, min_cell = min_cell,
+                            top1pct_plays_threshold = pooled$top1pct_plays_threshold, n_users_trimmed = pooled$n_users_trimmed,
+                            n_users_answer = n_distinct(d$hashed_id), n_users_models = n_distinct(dm$hashed_id),
+                            pooled_B_used_min = min(c(pooled$shares$B_used, pooled$excess$B_used)),
+                            contrasts_n_failed_max = nf(contrasts), excess_model_n_failed_max = nf(excess_model)))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(by_users, filename)
   write_csv(models, sub("\\.csv$", "_models.csv", filename))
   write_csv(household, sub("\\.csv$", "_household.csv", filename))
+  for(nm in c("per_user", "fits", "pooled", "excess", "excess_model", "contrasts", "cells", "pay_offer", "interaction", "kids_by_household"))
+    write_csv(if(is.null(res[[nm]])) tibble() else res[[nm]], sub("\\.csv$", paste0("_", nm, ".csv"), filename))
+  write_csv(as_tibble(res$params), sub("\\.csv$", "_params.csv", filename))
   res
 }
 
 # For misc_numbers: sharing_<group>_<type>_share_makers / _share_playlists; sharing_<spec>_<type>_<term>_or (+ lo, hi, ame)
-misc_sharing_types <- function(sharing_types){
+# (the first test; these names are unchanged since commit ccd8bca). Step 1 (notes/person_sharing_test.md), headline
+# rows only (every type and every row is in the CSV files of sharing_types*):
+#   sharing_pooled_<all|trim1>_<unit>_<group>_person (+ _lo, _hi)   pooled shares; differences named <a>_minus_<b>
+#   sharing_<excess|countshare>_[trim1_]<unit>_person (+ _lo, _hi), sharing_excess_model_<unit>_<spec>_person (+ _lo, _hi)
+#   sharing_fit_<outcome>_<base>_<spec>_<type>_<term>_<ame|ame_lo|ame_hi|or|or_lo|or_hi|p>, one
+#     sharing_fit_<outcome>_<base>_<spec>_<type>_n per model: `person` in every specification, and "has at least one"
+#     of the other types in m0 and m_demo
+#   sharing_contrast_<outcome>_<base>_<spec>_person_vs_<type>_<term>_<dlor|dame> (+ _lo, _hi)
+#   sharing_interaction_household_person_p
+#   sharing_peruser_<group>_person_<has1|has2|mean_share_pl|mean_share_plays|n_users>
+#   sharing_params_<B|B_contrast|top1pct_plays_threshold|...>
+#   sharing_dsl_<unit>_<single|several|several_minus_single|excess>_person (+ _se, _lo, _hi, unclustered se,
+#     clusters, gold counts), sharing_dsl_personal_share_drawn_single...
+#   sharing_confusion_<sheet>_<group>_person_<tp|fp|fn|tn>
+#   sharing_prevsim_<group>_person_<obs|sim_mean|sim_lo|sim_hi>
+#   sharing_content_<overlap>_<group>_<value> (+ _lo, _hi), sharing_liked_<group>_<person|all>_<mean|pooled>
+# Every block is skipped when its table is absent or empty.
+misc_sharing_types <- function(sharing_types, sharing_types_dsl = NULL, sharing_confusion = NULL,
+                               type_prevalence_sim_by_sharing = NULL, sharing_content = NULL){
   if(is.null(sharing_types) || is.data.frame(sharing_types)) return(NULL)
   b <- sharing_types$by_users; m <- sharing_types$models
+  has <- function(x) !is.null(x) && is.data.frame(x) && nrow(x) > 0
+  sl <- function(x) gsub("[^a-z0-9]+", "_", tolower(gsub(" - ", "_minus_", x)))
+  rows <- function(name, value, description) tibble(name = name, value = as.numeric(value), description = description)
+  with_ci <- function(name, value, lo, hi, description)
+    bind_rows(rows(name, value, description), rows(paste0(name, "_lo"), lo, paste0(description, ": 95% interval, low")),
+              rows(paste0(name, "_hi"), hi, paste0(description, ": 95% interval, high")))
+  diff_txt <- function(g) ifelse(grepl(" - ", g), paste0("difference in pooled share (proportion), ", sub(" - ", " minus ", g)), g)
+  per_unit <- function(u, pl, pa) ifelse(u == "playlists", pl, pa)
+  new <- list()
+  p <- sharing_types$pooled
+  if(has(p)) p <- filter(p, category == "person")
+  if(has(p)) new$pooled <- with_ci(paste0("sharing_pooled_", ifelse(p$trim == "none", "all", "trim1"), "_", p$unit, "_", sl(p$group), "_person"),
+                                   p$estimate, p$lo, p$hi,
+                                   paste0(ifelse(grepl(" - ", p$group), "Difference in pooled share (proportion) of ", "Pooled share of "),
+                                          per_unit(p$unit, "labelled own playlists", "plays from labelled own playlists (owner's, favourites excluded)"),
+                                          " of type person (production labels), declared users: ", sub(" - ", " minus ", p$group),
+                                          ifelse(p$trim == "none", "", " [without the top 1% of users by plays]"),
+                                          " (", p$bootstrap, " bootstrap over users)"))
+  e <- sharing_types$excess
+  if(has(e)) e <- filter(e, category == "person")
+  if(has(e)) new$excess <- with_ci(paste0("sharing_", ifelse(e$measure == "excess_share", "excess", "countshare"), "_",
+                                          ifelse(e$trim == "none", "", "trim1_"), e$unit, "_person"), e$estimate, e$lo, e$hi,
+                                   paste0(ifelse(e$measure == "excess_share", "Excess share: share of the respondents' person ", "Share of the respondents' person "),
+                                          e$unit, ifelse(e$measure == "excess_share",
+                                                         paste0(" above what the single users' rate would give (counterfactual: sharers keep their number of ",
+                                                                per_unit(e$unit, "playlists", "plays from own playlists"), "; not a bound)"),
+                                                         " owned by sharers (declared several users)"),
+                                          ifelse(e$trim == "none", "", " [without the top 1% of users by plays]"), " (plain bootstrap over users)"))
+  em <- sharing_types$excess_model
+  if(has(em)) em <- filter(em, category == "person")
+  if(has(em)) new$excess_model <- with_ci(paste0("sharing_excess_model_", em$unit, "_", em$spec, "_person"), em$estimate, em$lo, em$hi,
+                                          paste0("Excess share on ", em$spec, ": sharers' person ", em$unit, " above their prediction at 1 declared user (",
+                                                 per_unit(em$unit, "fractional logit of the share of playlists, makers", "fractional logit of the share of plays, users with >= 1 own-playlist play"),
+                                                 "; counterfactual: sharers keep their number of ", em$unit, "), over all the respondents' person ", em$unit,
+                                                 " (plain bootstrap over users)"))
+  f <- sharing_types$fits
+  if(has(f)) f <- filter(f, category == "person" | (outcome == "has1" & spec %in% c("m0", "m_demo")))
+  if(has(f)){
+    f <- f %>% mutate(what = c(has1 = "has at least one playlist", share_pl = "share of the labelled own playlists",
+                               share_plays = "share of the own-playlist plays (favourites excluded)")[outcome],
+                      stem = paste0("sharing_fit_", outcome, "_", base, "_", spec, "_", category),
+                      dsc = paste0(what, " of type ", category, ", ", spec, " (no total held fixed), base ", base))
+    or_what <- ifelse(f$outcome == "has1", "Odds ratio", "Ratio of the odds of the share (fractional logit)")
+    fn <- f %>% distinct(stem, .keep_all = TRUE)
+    new$fits <- bind_rows(
+      with_ci(paste0(f$stem, "_", f$term, "_ame"), f$ame, f$ame_lo, f$ame_hi,
+              paste0("Average difference against 1 user (proportion; 0.05 = 5 points), ", f$dsc, ": ", f$term)),
+      with_ci(paste0(f$stem, "_", f$term, "_or"), f$odds_ratio, f$or_lo, f$or_hi, paste0(or_what, " against 1 user, ", f$dsc, ": ", f$term)),
+      rows(paste0(f$stem, "_", f$term, "_p"), f$p_value, paste0("p-value (robust), ", f$dsc, ": ", f$term, " against 1 user")),
+      rows(paste0(fn$stem, "_n"), fn$n, paste0("Users in the model, ", fn$dsc)))
+  }
+  k <- sharing_types$contrasts
+  if(has(k)) new$contrasts <- with_ci(paste0("sharing_contrast_", k$outcome, "_", k$base, "_", k$spec, "_person_vs_", k$other, "_", k$term, "_",
+                                             ifelse(k$measure == "diff_log_odds_ratio", "dlor", "dame")), k$estimate, k$lo, k$hi,
+                                      paste0("Person minus ", k$other, ": ", ifelse(k$measure == "diff_log_odds_ratio", "difference of log odds ratios", "difference of average differences (proportion)"),
+                                             " against 1 user, ", k$outcome, " (base ", k$base, "), ", k$spec, ", ", k$term,
+                                             " (bootstrap over users, ", k$B, " draws, ", k$n_failed, " failed)"))
+  i <- sharing_types$interaction
+  if(has(i)) i <- filter(i, category == "person")
+  if(has(i)) new$interaction <- rows("sharing_interaction_household_person_p", i$p_value,
+                                     paste0("Has a person playlist: p-value of the interaction declared users x household size (likelihood ratio, m_demo, all respondents with an answer)",
+                                            ifelse(nzchar(coalesce(i$note, "")), paste0(" [", i$note, "]"), "")))
+  pu <- sharing_types$per_user
+  if(has(pu)) pu <- filter(pu, category == "person") %>%
+    pivot_longer(c(share_users_has1, share_users_has2, mean_share_pl, mean_share_plays, n_users), names_to = "q")
+  if(has(pu)) new$per_user <- rows(paste0("sharing_peruser_", pu$group, "_person_", sub("^share_users_", "", pu$q)), pu$value,
+                                   paste0(c(share_users_has1 = "Share of users with >= 1 person playlist (all respondents with an answer)",
+                                            share_users_has2 = "Share of users with >= 2 person playlists (all respondents with an answer)",
+                                            mean_share_pl = "Mean over makers of the share of their labelled own playlists of type person (typical user)",
+                                            mean_share_plays = "Mean over users with an own-playlist play of the share of those plays of type person (typical user)",
+                                            n_users = "Respondents with an answer")[pu$q], ", declared users: ", pu$group))
+  pr <- sharing_types$params
+  if(length(pr)){
+    pr <- pr[purrr::map_lgl(pr, ~ length(.x) == 1 && is.numeric(.x))]
+    new$params <- rows(paste0("sharing_params_", names(pr)), unlist(pr),
+                       paste0("Run parameter of the sharing analysis (step 1): ", gsub("_", " ", names(pr))))
+  }
+  if(!is.null(sharing_types_dsl) && has(sharing_types_dsl$shares)){
+    s <- sharing_types_dsl$shares %>% filter(outcome == "person")
+    for(j in seq_len(nrow(s))){
+      u <- s$unit[j]
+      sh <- if(is.na(s$sheets[j]) || !nzchar(s$sheets[j])) "no sheet" else s$sheets[j]
+      nt <- if(nzchar(coalesce(s$note[j], ""))) paste0(" [", s$note[j], "]") else ""
+      lab <- paste0("type person, own ", u, " (DSL-corrected, ", sh, ")")
+      stem <- paste0("sharing_dsl_", u, "_")
+      new[[paste0("dsl_", u)]] <- bind_rows(
+        rows(paste0(stem, c("single", "several"), "_person"), c(s$dsl_single[j], s$dsl_several[j]),
+             paste0("Share of ", lab, ", ", c("single users", "sharers"), nt)),
+        rows(paste0(stem, c("single", "several"), "_person_se"), c(s$se_single[j], s$se_several[j]),
+             paste0("Share of ", lab, ", ", c("single users", "sharers"), ": standard error", nt)),
+        rows(paste0(stem, c("single", "several"), "_person_pred"), c(s$pred_single[j], s$pred_several[j]),
+             paste0("Share of type person, own ", u, ", production labels (not corrected), ", c("single users", "sharers"), nt)),
+        with_ci(paste0(stem, "several_minus_single_person"), s$diff[j], s$lo[j], s$hi[j],
+                paste0("Difference sharers minus single users, share of ", lab,
+                       if(u == "playlists") ", variance clustered by title" else ", variances of the two sheets added", nt)),
+        rows(paste0(stem, "several_minus_single_person_se"), s$se_diff[j], paste0("Standard error of the difference sharers minus single users, ", lab, nt)),
+        with_ci(paste0(stem, "excess_person"), s$dsl_excess[j], s$excess_lo[j], s$excess_hi[j],
+                paste0("Excess share on hand codes: share of the respondents' person ", u, " above the single users' corrected rate (delta method)", nt)),
+        if(u == "playlists") rows(paste0(stem, c("several_minus_single_person_se_unclustered", "n_clusters", "n_gold_single", "n_gold_several")),
+                                  c(s$se_diff_unclustered[j], s$n_clusters[j], s$n_gold_single[j], s$n_gold_several[j]),
+                                  paste0(c("Standard error of the difference, one cluster per drawn playlist (unclustered)",
+                                           "Titles (clusters) among the hand-coded drawn playlists", "Hand-coded drawn playlists of single users",
+                                           "Hand-coded drawn playlists of sharers"), ", ", lab, nt)),
+        if(u == "plays") rows(paste0(stem, c("n_gold_single", "n_gold_several", "n_no_frame", "n_mismatch")),
+                              c(s$n_gold_single[j], s$n_gold_several[j], s$n_plays_no_frame[j], s$n_plays_mismatch[j]),
+                              paste0(c("Hand-coded drawn playlists, own_ns", "Hand-coded drawn playlists, own_sh",
+                                       "Own playlists absent from the round-3 frame, left out", "Own playlists in the sheet of the other group (sharing declared today), left out"),
+                                     ", ", lab, nt)))
+    }
+    ck <- sharing_types_dsl$sheet_check
+    if(has(ck)) new$dsl_check <- rows(c("sharing_dsl_personal_share_drawn_single", "sharing_dsl_personal_share_pop_single", "sharing_dsl_personal_check_p"),
+                                      c(ck$share_drawn_single, ck$share_pop_single, ck$p_value),
+                                      c("Sheet personal: share of the drawn own playlists owned by single users",
+                                        "Respondents' labelled own playlists: share owned by single users",
+                                        "Sheet personal against the population: p-value of the binomial test of the share owned by single users"))
+  }
+  if(has(sharing_confusion)){
+    cf <- sharing_confusion %>% filter(category == "person") %>% pivot_longer(c(tp, fp, fn, tn), names_to = "q")
+    if(has(cf)) new$confusion <- rows(paste0("sharing_confusion_", cf$sheet, "_", cf$sharing, "_person_", cf$q), cf$value,
+                                      paste0("Hand codes against production labels, type person, sheet ", cf$sheet, ", group ", cf$sharing, ": ", cf$q))
+  }
+  if(!is.null(type_prevalence_sim_by_sharing) && has(type_prevalence_sim_by_sharing$by_type)){
+    ps <- type_prevalence_sim_by_sharing$by_type %>% filter(category == "person") %>%
+      select(group, obs = share_users, sim_mean, sim_lo, sim_hi) %>% pivot_longer(-group, names_to = "q")
+    if(has(ps)) new$prevsim <- rows(paste0("sharing_prevsim_", ps$group, "_person_", ps$q), ps$value,
+                                    paste0("Share of playlist makers with >= 1 person playlist, ", ps$group, ": ",
+                                           c(obs = "production labels", sim_mean = "simulation of annotation errors, mean",
+                                             sim_lo = "simulation, 2.5th percentile", sim_hi = "simulation, 97.5th percentile")[ps$q]))
+  }
+  if(!is.null(sharing_content)){
+    w <- sharing_content$within
+    if(has(w)) new$content <- with_ci(paste0("sharing_content_", w$overlap, "_", sl(w$group), "_", w$value), w$estimate, w$lo, w$hi,
+                                      paste0("Within-account ", ifelse(w$overlap == "songs_jaccard", "song overlap (Jaccard)", "genre overlap"),
+                                             ", accounts with a person playlist and >= 2 others, ", w$value,
+                                             " (person-other minus other-other for diff), group ", sub(" - ", " minus ", w$group)))
+    lk <- sharing_content$liked
+    if(has(lk)) lk <- filter(lk, category %in% c("person", "(all)")) %>% pivot_longer(c(mean_share_liked, pooled_share_liked), names_to = "q")
+    if(has(lk)) new$liked <- rows(paste0("sharing_liked_", lk$group, "_", ifelse(lk$category == "person", "person", "all"), "_",
+                                         sub("_share_liked$", "", lk$q)), lk$value,
+                                  paste0(ifelse(lk$q == "mean_share_liked", "Mean over playlists", "Pooled over songs"),
+                                         " of the share of the songs liked by the owner, ",
+                                         ifelse(lk$category == "person", "person playlists", "all labelled own playlists"), ", declared users: ", lk$group))
+  }
   bind_rows(
     b %>% transmute(name = paste0("sharing_", group, "_", category, "_share_makers"), value = share_makers_with,
                     description = paste0("Share of playlist makers with at least one playlist of type ", category, " (production labels), declared users: ", group)),
@@ -301,5 +543,7 @@ misc_sharing_types <- function(sharing_types){
                                                   description = paste0("Playlist makers, declared users: ", group)),
     m %>% pivot_longer(c(odds_ratio, or_lo, or_hi, ame, p_value), names_to = "q") %>%
       transmute(name = paste0("sharing_", spec, "_", category, "_", gsub(" ", "_", term), "_", q), value,
-                description = paste0("Has a playlist of type ", category, " on declared users (ref. 1), ", spec, ": ", q, " of ", term)))
+                description = paste0("Has a playlist of type ", category, " on declared users (ref. 1), ", spec, ": ", q, " of ", term,
+                                     ifelse(spec %in% c("m1", "m2", "m3"), " [makers only; HOLDS THE TOTAL NUMBER OF PLAYLISTS FIXED, which contains the outcome]", " [makers only]"))),
+    bind_rows(new))
 }

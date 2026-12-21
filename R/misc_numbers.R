@@ -39,7 +39,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                               sorting_numbers = NULL, playlist_types_numbers = NULL,
                               liked_listening_numbers = NULL, sample_numbers = NULL,
                               like_routes_numbers = NULL, headline_numbers = NULL, double_coding_numbers = NULL,
-                              sharing_numbers = NULL){
+                              sharing_numbers = NULL, first_names_numbers = NULL){
   out <- list()
   add <- function(df, source) out[[length(out) + 1]] <<-
     mutate(df, name = as.character(name), value = as.numeric(value), description = as.character(description),
@@ -250,6 +250,8 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
 
   # Types of own playlists by declared number of users of the account (R/analyse_sample_comparison.R)
   if(!is.null(sharing_numbers)) add(sharing_numbers, "sharing_numbers (sharing_types)")
+  # Recurring first names in person playlists (R/analyse_first_names.R)
+  if(!is.null(first_names_numbers)) add(first_names_numbers, "first_names_numbers (first_names_summary, first_names_sharing, first_names_gold_check)")
   # Agreement with the second coder (R/annotation_double_coding.R); absent until the filled sheet is on S3
   if(!is.null(double_coding_numbers)) add(double_coding_numbers, "double_coding_numbers (annotation_double_coding_agreement)")
 

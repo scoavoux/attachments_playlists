@@ -62,3 +62,6 @@ data/groundtruth_reconciliation.csv
 data/groundtruth_reconciliation_orig_with_disagreements.csv
 data/annotation_strategies/
 _targets_*/
+
+# INSEE first-names file (downloaded by the target first_names_file; public, not committed)
+data/first_names/
