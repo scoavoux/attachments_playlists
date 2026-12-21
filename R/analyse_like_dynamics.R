@@ -237,6 +237,7 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
   setup_ctx <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
   setup <- function(con){
     setup_ctx(con)
+    fr_cells_setup(con, cells)   # uid_cell: the counts are grouped by cell in one pass
     # lb: start of the bracket of the other likes that have one
     if(is.null(like_routes_file)){
       DBI::dbExecute(con, "CREATE TEMP TABLE lb (uid INTEGER, song_id BIGINT, lo DOUBLE)")
@@ -250,7 +251,7 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
         GROUP BY uid.uid, r.song_id", like_routes_file))
     }
   }
-  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, cells = cells,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup,
                         annotate_sql = ctx_family_annotate_sql,
@@ -307,7 +308,7 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
         pv AS (SELECT * FROM pv0 WHERE NOT nl OR (LH IS NOT NULL AND n = Ln))", lh, late, where)
       plays <- DBI::dbGetQuery(con, sprintf("
         WITH %s
-        SELECT '%s' AS variant, CAST(least(r, %d) AS INTEGER) AS rank_k,
+        SELECT c.cell, '%s' AS variant, CAST(least(r, %d) AS INTEGER) AS rank_k,
           %s AS like_group,
           CASE WHEN other_place = 'placed' AND before_lo THEN 'other_before'
                WHEN other_place IN ('placed', 'before_first_play') THEN 'other_after'
@@ -315,25 +316,25 @@ make_like_dynamics <- function(streams_file, context_family_map, playlists_raw, 
                WHEN LH IS NULL THEN 'never_liked' WHEN n < Ln THEN 'before'
                WHEN n = Ln THEN 'at' ELSE 'after' END AS phase,
           nl, in_fav, other_place, context_4, detail, source, CAST(count(*) AS DOUBLE) AS n_plays
-        FROM pv GROUP BY ALL", pv, v, max_rank + 1L, grp))
+        FROM pv %s GROUP BY ALL", pv, v, max_rank + 1L, grp, fr_cell_join("pv")))
       pairs <- DBI::dbGetQuery(con, sprintf("
         WITH %s
-        SELECT '%s' AS variant, like_group, in_fav, other_place, CAST(least(np, 200) AS INTEGER) AS n_plays_pair,
+        SELECT c.cell, '%s' AS variant, like_group, in_fav, other_place, CAST(least(np, 200) AS INTEGER) AS n_plays_pair,
           CAST(count(*) AS DOUBLE) AS n_pairs
         FROM (SELECT uid, song_id, count(*) FILTER (WHERE NOT nl) AS np, any_value(in_fav) AS in_fav,
                 any_value(other_place) AS other_place, any_value(%s) AS like_group
-              FROM pv GROUP BY uid, song_id)
-        GROUP BY ALL", pv, v, grp))
+              FROM pv GROUP BY uid, song_id) g %s
+        GROUP BY ALL", pv, v, grp, fr_cell_join("g")))
       list(plays = plays, pairs = pairs)
     })
     DBI::dbExecute(con, "DROP TABLE IF EXISTS p; DROP TABLE IF EXISTS pl;")
     list(plays = bind_rows(purrr::map(out, "plays")), pairs = bind_rows(purrr::map(out, "pairs")))
   })
   # (with `cells`: the two tables keep the cell; subset_like_dynamics() gives a sample's tables)
-  plays <- bind_cells(res, "plays") %>%
+  plays <- bind_cells(res, "plays", cells) %>%
     group_by(across(any_of("cell")), variant, rank_k, like_group, phase, nl, in_fav, other_place, context_4, detail, source) %>%
     summarize(n_plays = sum(n_plays), .groups = "drop")
-  pairs <- bind_cells(res, "pairs") %>%
+  pairs <- bind_cells(res, "pairs", cells) %>%
     group_by(across(any_of("cell")), variant, like_group, in_fav, other_place, n_plays_pair) %>%
     summarize(n_pairs = sum(n_pairs), .groups = "drop")
   list(plays = as_tibble(plays), pairs = as_tibble(pairs), max_rank = max_rank)

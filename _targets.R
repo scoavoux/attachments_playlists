@@ -530,7 +530,8 @@ sample_targets <- tar_map(
   st(users,                make_sample_users(users_all, sample)),
   st(sample_candidates,    make_sample_candidates(candidates, sample, excluded_users)),
   st(user_groups,          make_user_groups(sample_candidates)),
-  st(sample_numbers,       summarise_sample(sample_candidates, users, c(sample_params, list(sample = sample)))),
+  st(sample_numbers,       summarise_sample(sample_candidates, users, c(sample_params, list(sample = sample)),
+                                            n_survey = if(is.null(survey_s)) NULL else nrow(survey_s))),
   st(cells,                sample_cells(sample, unique(users_all$cell)), format = "rds"),
   # Playlists: the sample's users' playlists, with the production labels
   st(playlists_raw,        of_users(playlists_raw_all, users)),

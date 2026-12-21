@@ -18,7 +18,7 @@ fetch writes DIR/pred.json ({id: [categories]}; titles not answered exactly once
 DIR/pred_merged.json for the root DIR (round 0 overlaid by retry1, retry2... in order).
 prepare --retry DIR: a new round, 10 titles per request, in DIR/retry1, retry2..., for the titles still null in the merged
 predictions (titles absent from round 0, e.g. after --n, are never queued). fetch DIR/retryK fetches that round.
-Run from code/. Key: MISTRAL_API_KEY in ~/.Renviron (never printed)."""
+Run from code/. Key: MISTRAL_API_KEY in the environment (e.g. an Onyxia secret), else in ~/.Renviron (never printed)."""
 import argparse, csv, json, os, random, re, sys, time, urllib.error, urllib.request, uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_experiment as X
@@ -26,11 +26,7 @@ import run_experiment as X
 URL = "https://api.mistral.ai/v1/"
 MODEL, PROMPT, BATCH, KNN, EFFORT = "mistral-large-4-0", "playlist_annotation/prompts/joint/v9.txt", 50, 10, "low"
 
-def key():
-    for line in open(os.path.expanduser("~/.Renviron")):
-        m = re.match(r"\s*MISTRAL_API_KEY\s*=\s*[\"']?([^\"'\s]+)", line)
-        if m: return m.group(1)
-    sys.exit("MISTRAL_API_KEY is not in ~/.Renviron")
+def key(): return X.env_key("MISTRAL_API_KEY")   # environment first, then ~/.Renviron
 
 def http(path, body=None, data=None, ctype="application/json", method=None, raw=False):
     if body is not None: data = json.dumps(body).encode()

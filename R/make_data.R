@@ -149,7 +149,10 @@ make_sample_candidates <- function(candidates, sample, excluded = NULL){
   stopifnot(sample %in% sample_names)
   base <- if(sample == "control") candidates$is_in_control_group %in% TRUE else candidates$is_respondent %in% TRUE
   d <- candidates[base, ]
-  d$excluded_editor <- d[[paste0("in_", sample)]] & d$hashed_id %in% excluded$hashed_id
+  # editor_account: under the exclusion rule, whatever the sample (the sample flow counts respondents, so the
+  # non-sharers' flow needs it for a respondent who is not a non-sharer)
+  d$editor_account <- d$hashed_id %in% excluded$hashed_id
+  d$excluded_editor <- d[[paste0("in_", sample)]] & d$editor_account
   d$kept <- d[[paste0("in_", sample)]] & !d$excluded_editor
   if(sample == "control") d <- mutate(d, in_survey = NA, account_users = replace(account_users, TRUE, NA), single_user = NA)
   d
@@ -162,7 +165,10 @@ make_user_groups <- function(sample_candidates){
 }
 
 # Sample flow, for misc_numbers.
-summarise_sample <- function(sample_candidates, users, params){
+# n_survey: number of rows of the survey table (complete answers, survey country FR), for the samples with a survey.
+# One of them is not flagged is_respondent in the group file, so it is not in the respondents' base
+# (add_sample_membership() warns); it could still be a member of the control group.
+summarise_sample <- function(sample_candidates, users, params, n_survey = NULL){
   sc <- sample_candidates
   base <- if(params$sample == "control") "Control group members" else "Respondents (group file)"
   out <- tibble(
@@ -186,16 +192,29 @@ summarise_sample <- function(sample_candidates, users, params){
                     "Users in the sample who are in the control group"))
   if(sample_uses_survey(params$sample)){
     loc <- !is.na(sc$share_fr) & sc$share_fr >= params$min_share_fr
-    ok <- !sc$excluded_editor       # the declared numbers of users are counted among the users kept
+    # The flow of the survey counts RESPONDENTS, the same in the respondents' and the non-sharers' files: editor
+    # accounts are left out whatever they declare (editor_account, not excluded_editor, which is about the sample:
+    # an editor account that declares several users is not "excluded from the non-sharers").
+    ok <- !sc$editor_account
     au <- table(sc$account_users[sc$in_survey & loc & ok], useNA = "no")
+    # top of the flow: the survey table, before the match with the group file
+    if(!is.null(n_survey)) out <- bind_rows(out, tibble(
+      name = c("sample_n_survey_complete_fr", "sample_n_survey_not_flagged_respondent"),
+      value = c(n_survey, n_survey - sum(sc$in_survey)),
+      description = c("Survey table: respondents with a complete answer and survey country FR (before the match with the group file)",
+                      paste("Survey table: respondents not flagged as respondents in the group file, or absent from it",
+                            "(not in the respondents' and non-sharers' samples)"))))
     out <- bind_rows(out, tibble(
-      name = c("sample_n_base_in_survey", "sample_n_in_survey_located", "sample_n_in_survey_located_single_user",
+      name = c("sample_n_base_in_survey", "sample_n_in_survey_located", "sample_n_in_survey_located_editor_accounts",
+               "sample_n_in_survey_located_single_user",
                paste0("sample_n_in_survey_located_account_users_", c("1", "2", "3", "more_than_3"))),
-      value = c(sum(sc$in_survey), sum(sc$in_survey & loc), sum(sc$in_survey & loc & ok & sc$single_user %in% TRUE),
+      value = c(sum(sc$in_survey), sum(sc$in_survey & loc & ok), sum(sc$in_survey & loc & !ok),
+                sum(sc$in_survey & loc & ok & sc$single_user %in% TRUE),
                 as.numeric(au[c("1", "2", "3", "more than 3")])),
-      description = c("Respondents with a complete answer and survey country FR",
-                      "... of whom located in France (share of plays)",
-                      "... of whom declaring a single user of the account (editor accounts left out)",
+      description = c("Respondents with a complete answer and survey country FR, flagged as respondents in the group file",
+                      "Complete respondents located in France (share of plays), editor accounts left out",
+                      "Complete respondents located in France but left out: owners of playlists of Deezer editor or brand accounts",
+                      "Complete, located respondents declaring a single user of the account (editor accounts left out)",
                       paste0("Complete, located respondents declaring ", c("1 user", "2 users", "3 users", "more than 3 users"),
                              " of the account (editor accounts left out)"))))
   }

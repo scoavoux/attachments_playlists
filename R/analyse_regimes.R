@@ -205,10 +205,11 @@ make_user_play_profiles <- function(streams_file, context_family_map, playlists_
   setup0 <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
   setup <- function(con){
     setup0(con)
+    fr_cells_setup(con, cells)   # uid_cell: by_ctx is grouped by cell in one pass
     DBI::dbExecute(con, sprintf("CREATE TEMP TABLE mem AS
       SELECT uid.uid, m.pid, m.is_fav, m.song_id FROM %s m JOIN uid USING (hashed_id)", mem))
   }
-  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, cells = cells,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup, annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){
@@ -220,9 +221,9 @@ make_user_play_profiles <- function(streams_file, context_family_map, playlists_
           CAST(sum(click_loved) AS DOUBLE) AS n_likes
         FROM s JOIN uid USING (uid) GROUP BY ALL", yr)),
       # aggregate over users: realised family per context (documentation)
-      by_ctx = q("
-        SELECT context_4, context_detail, source, family, CAST(count(*) AS DOUBLE) AS n_plays
-        FROM s GROUP BY ALL"),
+      by_ctx = q(sprintf("
+        SELECT c.cell, context_4, context_detail, source, family, CAST(count(*) AS DOUBLE) AS n_plays
+        FROM s %s GROUP BY ALL", fr_cell_join("s"))),
       pl_plays = q(sprintf("
         SELECT uid.hashed_id, %s AS year,
           CASE WHEN source = 'favourites' THEN '__favourites__' ELSE context_id END AS pid,
@@ -254,11 +255,13 @@ make_user_play_profiles <- function(streams_file, context_family_map, playlists_
       CAST(count(*) FILTER (WHERE in_fav AND in_other) AS DOUBLE) AS n_fav_tracks_in_other_pl,
       CAST(count(*) FILTER (WHERE in_other) AS DOUBLE) AS n_tracks_other_pl
     FROM m GROUP BY hashed_id", mem, sub)))
-  list(by_source = bind_rows(purrr::map(res, "by_source")),
-       by_ctx = bind_cells(res, "by_ctx") %>%
+  # per-user tables: sorted, so that the target (and the sums of floats made from it, e.g. the concentration of
+  # plays per year in compute_regime_features()) does not depend on the order in which DuckDB returns the rows
+  list(by_source = bind_rows(purrr::map(res, "by_source")) %>% arrange(hashed_id, year, source, family),
+       by_ctx = bind_cells(res, "by_ctx", cells) %>%
          group_by(across(any_of("cell")), context_4, context_detail, source, family) %>% summarize(n_plays = sum(n_plays), .groups = "drop"),
-       pl_plays = bind_rows(purrr::map(res, "pl_plays")),
-       liked = bind_rows(purrr::map(res, "liked")),
+       pl_plays = bind_rows(purrr::map(res, "pl_plays")) %>% arrange(hashed_id, year, pid, is_fav),
+       liked = bind_rows(purrr::map(res, "liked")) %>% arrange(hashed_id),
        fav_tracks = fav_tracks)
 }
 

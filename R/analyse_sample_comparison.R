@@ -52,7 +52,8 @@ headline_stats_one <- function(ids, users, user_regimes, liked_users, uid_map, p
   add <- function(stat, value, description) out[[length(out) + 1]] <<- tibble(stat = stat, value = as.numeric(value), description = description)
   u <- users %>% filter(hashed_id %in% ids)
   add("n_users", nrow(u), "Users")
-  add("share_pay_offer", mean(u$pay_offer %in% TRUE), "Share of users on a paying offer")
+  add("share_pay_offer", if(nrow(u)) mean(u$pay_offer %in% TRUE) else NA_real_,   # NA, not NaN, for a group without users
+      "Share of users on a paying offer")
   if(!nrow(u)) return(bind_rows(out))
 
   # plays by family (archive / catalogue / delegated), whole window
@@ -66,7 +67,7 @@ headline_stats_one <- function(ids, users, user_regimes, liked_users, uid_map, p
     x <- rr[[paste0("share_", f)]]
     add(paste0("share_plays_", f, "_user_median"), median(x, na.rm = TRUE),
         sprintf("Share of plays from the %s (plays of known family): median over classified users", f))
-    add(paste0("share_plays_", f, "_user_mean"), mean(x, na.rm = TRUE),
+    add(paste0("share_plays_", f, "_user_mean"), if(any(!is.na(x))) mean(x, na.rm = TRUE) else NA_real_,   # NA, not NaN
         sprintf("Share of plays from the %s (plays of known family): mean over classified users", f))
   }
   for(k in setdiff(regime_levels, "insufficient_data"))

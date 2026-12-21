@@ -160,8 +160,11 @@ plot_type_prevalence <- function(type_prevalence_sim, filename = out_path("playl
     facet_grid(family ~ ., scales = "free_y", space = "free_y") +
     scale_x_continuous(labels = scales::percent) +
     labs(x = "Share of playlist makers with at least one playlist of this type", y = NULL, fill = NULL,
-         caption = "Bars: production labels. Whiskers and point: simulation of annotation errors (95% range, mean).") +
-    theme(legend.position = "none", strip.text.y = element_text(angle = 0, hjust = 0))
+         caption = "Bars: production labels.\nWhiskers and point: simulation of annotation errors (95% range, mean).") +
+    # caption on two lines, left-aligned on the whole plot: on one line, right-aligned on the panel, it was wider
+    # than the figure and cut off on the left
+    theme(legend.position = "none", strip.text.y = element_text(angle = 0, hjust = 0),
+          plot.caption = element_text(hjust = 0), plot.caption.position = "plot")
   ggsave(filename, gg, width = 8, height = 5)
   filename
 }
@@ -269,11 +272,12 @@ make_played_playlists <- function(streams_file, context_family_map, playlists_ra
   setup0 <- ctx_family_setup(context_family_map, playlists_raw, read_editorial_playlist_ids(editorial_raw_file))
   setup <- function(con){
     setup0(con)
+    fr_cells_setup(con, cells)   # uid_cell: `other` and the total are grouped by cell in one pass
     duckdb::duckdb_register(con, "plctx_r", context_family_map %>% filter(is_playlist_ctx) %>%
                               distinct(context_4, context_detail))
     DBI::dbExecute(con, "CREATE TEMP TABLE plctx AS SELECT * FROM plctx_r")
   }
-  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, cells = cells,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
                         extra_cols = c("context_detail", "context_id"),
                         setup = setup, annotate_sql = ctx_family_annotate_sql,
                         fun = function(con, kept, b){
@@ -283,23 +287,26 @@ make_played_playlists <- function(streams_file, context_family_map, playlists_ra
         SELECT uid.hashed_id, s.context_id AS pid, s.source = 'favourites' AS is_fav, CAST(count(*) AS DOUBLE) AS n_plays
         FROM s JOIN uid USING (uid)
         WHERE s.source IN ('favourites', 'own_playlist') GROUP BY ALL"),
-      other = q("
-        SELECT s.context_id AS pid, CAST(count(*) AS DOUBLE) AS n_plays, CAST(count(DISTINCT s.uid) AS DOUBLE) AS n_users,
+      other = q(sprintf("
+        SELECT c.cell, s.context_id AS pid, CAST(count(*) AS DOUBLE) AS n_plays, CAST(count(DISTINCT s.uid) AS DOUBLE) AS n_users,
           bool_or(e.pid IS NOT NULL) AS is_editorial_scraped
         FROM s SEMI JOIN plctx p ON s.context_4 = p.context_4 AND s.context_detail = p.context_detail
         LEFT JOIN edids e ON s.context_id = e.pid
+        %s
         WHERE s.source NOT IN ('favourites', 'own_playlist') AND s.context_id IS NOT NULL
           AND s.family <> 'other'      -- as the family rule: ids under ext/other/NA contexts match no known playlist
-        GROUP BY s.context_id"),
-      total = q("SELECT CAST(count(*) AS DOUBLE) AS n_plays FROM s"))
+        GROUP BY c.cell, s.context_id", fr_cell_join("s"))),
+      total = q(sprintf("SELECT c.cell, CAST(count(*) AS DOUBLE) AS n_plays FROM s %s GROUP BY c.cell", fr_cell_join("s"))))
   })
+  # per-user table: sorted, so that the target does not depend on the order in which DuckDB returns the rows
+  own <- bind_rows(purrr::map(res, "own")) %>% arrange(hashed_id, pid, is_fav)
   if(!is.null(cells))
-    return(list(own = bind_rows(purrr::map(res, "own")),
-                other = bind_cells(res, "other") %>% group_by(cell, pid) %>%
+    return(list(own = own,
+                other = bind_cells(res, "other", cells) %>% group_by(cell, pid) %>%
                   summarize(n_plays = sum(n_plays), n_users = sum(n_users),
                             is_editorial_scraped = any(is_editorial_scraped), .groups = "drop"),
-                n_plays_total = bind_cells(res, "total") %>% group_by(cell) %>% summarize(n_plays = sum(n_plays), .groups = "drop")))
-  list(own = bind_rows(purrr::map(res, "own")),
+                n_plays_total = bind_cells(res, "total", cells) %>% group_by(cell) %>% summarize(n_plays = sum(n_plays), .groups = "drop")))
+  list(own = own,
        # users are disjoint across buckets, so n_users adds up
        other = bind_rows(purrr::map(res, "other")) %>% group_by(pid) %>%
          summarize(n_plays = sum(n_plays), n_users = sum(n_users),

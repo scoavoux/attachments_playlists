@@ -168,12 +168,16 @@ fr_kept_sql <- function(logic = c("fixed", "old")){
 #    the plays kept by the left-censoring rule are untouched: these rows are moments of a like, never plays.
 #    Without the argument `xs` is empty. fr_like_rows_sql() gives the rows of an analysis: plays kept + these clicks.
 #  - favourite_songs (make_favourite_songs()): table `fav` (uid, song_id BIGINT), the favourites of the users.
-# cells: NULL, or a table (hashed_id, cell) giving a cell to EVERY user of the extract (R/make_data.R). `fun` is then
-# run once per bucket and cell, on the tables s, uf, xs and xb cut down to the users of the cell: its results are
-# exactly those of a run on these users alone. The result is a flat list over (bucket, cell), each element with the
-# attributes "bucket" and "cell". For the functions whose results are sums over users: they keep the cell in their
-# output, and a sample's result is the sum over its cells (the subset_*() functions). Users are disjoint across
-# buckets, so whatever a function adds up across buckets it can add up across cells.
+# Results by CELL of users (R/make_data.R), for the functions whose results are sums over users (2026-12-20): they
+# call the loop WITHOUT `cells`, make the table uid_cell in their `setup` (fr_cells_setup()), and join it and group
+# by cell in their final aggregation (fr_cell_join()). `fun` then runs once per bucket on all its users. Every
+# computation before the final aggregation is within a user (the windows are partitioned by uid), so the counts of
+# a cell are exactly those of a run on its users alone. A sample's result is the sum over its cells (the subset_*()
+# functions); users are disjoint across buckets and across cells. Per-user results need no cell.
+# The argument `cells` of the loop is the older way (one run of `fun` per bucket and cell, on tables cut down to the
+# cell: same results, slower). No function uses it any more. It is kept because targets reruns every pass that
+# calls the loop when the loop's code changes (comments do not count): delete it together with the next change
+# that reruns them all anyway.
 fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
                            extra_cols = character(), setup = NULL, annotate_sql = NULL,
                            nonlistened_file = NULL, favourite_songs = NULL, cells = NULL){
@@ -281,13 +285,31 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
   out
 }
 
-# One table of the results of fr_bucket_loop(), all buckets (and cells) bound, with the cell as a column when the
-# loop ran by cell
-bind_cells <- function(res, name){
-  dplyr::bind_rows(purrr::map(res, function(r){
-    d <- r[[name]]
-    if(is.null(d) || is.null(attr(r, "cell"))) d else dplyr::mutate(d, cell = attr(r, "cell"))
-  }))
+# Table uid_cell (uid, cell) of a pass by cell, made in the `setup` of fr_bucket_loop() (the table uid exists).
+# cells: a table (hashed_id, cell) giving a cell to EVERY user of the extract, or NULL (one cell, "all").
+fr_cells_setup <- function(con, cells){
+  if(DBI::dbExistsTable(con, "uid_cell")) stop("uid_cell exists: give `cells` to fr_cells_setup(), not to fr_bucket_loop()")
+  if(is.null(cells)) return(invisible(DBI::dbExecute(con, "CREATE TEMP TABLE uid_cell AS SELECT uid, 'all' AS cell FROM uid")))
+  if(anyDuplicated(cells$hashed_id) || anyNA(cells$cell)) stop("cells: one row per user and no missing cell")
+  duckdb::duckdb_register(con, "cells_r", tibble::tibble(hashed_id = cells$hashed_id, cell = as.character(cells$cell)))
+  DBI::dbExecute(con, "CREATE TEMP TABLE uid_cell AS SELECT uid.uid, c.cell FROM uid LEFT JOIN cells_r c USING (hashed_id)")
+  duckdb::duckdb_unregister(con, "cells_r")
+  if(DBI::dbGetQuery(con, "SELECT count(*) AS n FROM uid_cell WHERE cell IS NULL")$n > 0)
+    stop("users of the stream extract have no cell: the extract was not built for these users")
+  invisible(NULL)
+}
+# The join that gives the cell of the rows of `alias` (a table or CTE with uid): select c.cell and group by it
+fr_cell_join <- function(alias) sprintf("JOIN uid_cell c ON c.uid = %s.uid", alias)
+# One table of the results of fr_bucket_loop(), all buckets bound, for a table computed by cell (fr_cell_join()):
+# it has the column `cell`. cells: the `cells` of the pass (no default); NULL = the pass has one cell, "all", and
+# the column is dropped.
+bind_cells <- function(res, name, cells){
+  if(any(purrr::map_lgl(res, ~ !is.null(attr(.x, "cell")))))
+    stop("results of the per-cell branch of fr_bucket_loop(): give `cells` to fr_cells_setup(), not to the loop")
+  d <- dplyr::bind_rows(purrr::map(res, name))
+  if(nrow(d) && !"cell" %in% names(d)) stop("bind_cells(): table '", name, "' has no column cell")
+  if(is.null(cells)) d$cell <- NULL
+  d
 }
 # The rows of the cells given, and the columns to group by besides the cell
 in_cells <- function(d, cells){
@@ -586,7 +608,8 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
 # leaves the algorithm" (share of recommended plays before vs after the like).
 # With `cells`: the counts by cell, without the shares (subset_context_around_like() gives a sample's table).
 make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = NULL, cells = NULL){
-  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset, cells = cells,
+  res <- fr_bucket_loop(streams_file, "fixed", user_subset = user_subset,
+                        setup = function(con) fr_cells_setup(con, cells),
                         fun = function(con, kept, b){
     DBI::dbGetQuery(con, sprintf("
       WITH kept AS (%s),
@@ -599,18 +622,18 @@ make_context_around_like <- function(streams_file, max_rel = 10L, user_subset = 
         SELECT uid, song_id, min(n) FILTER (WHERE click_loved = 1) AS like_rank
         FROM p GROUP BY uid, song_id
       )
-      SELECT CASE WHEN lr.like_rank = 1 THEN 'at first sight' ELSE 'later' END AS like_type,
+      SELECT c.cell, CASE WHEN lr.like_rank = 1 THEN 'at first sight' ELSE 'later' END AS like_type,
         CAST(p.n - lr.like_rank AS INTEGER) AS rel_rank,
         coalesce(CAST(p.context_4 AS VARCHAR), 'NA') AS context_4,
         CAST(count(*) AS DOUBLE) AS n
-      FROM p JOIN lr USING (uid, song_id)
+      FROM p JOIN lr ON p.uid = lr.uid AND p.song_id = lr.song_id %s
       WHERE lr.like_rank IS NOT NULL AND p.n - lr.like_rank BETWEEN -%d AND %d
-      GROUP BY ALL", kept, max_rel, max_rel))
+      GROUP BY ALL", kept, fr_cell_join("p"), max_rel, max_rel))
   })
   if(!is.null(cells))
-    return(bind_cells(purrr::map(res, function(r) structure(list(d = r), cell = attr(r, "cell"))), "d") %>%
+    return(bind_rows(res) %>%
              group_by(cell, like_type, rel_rank, context_4) %>% summarize(n = sum(n), .groups = "drop") %>% as_tibble())
-  context_around_like_shares(bind_rows(res))
+  context_around_like_shares(bind_rows(res) %>% select(-cell))
 }
 context_around_like_shares <- function(d){
   d %>%

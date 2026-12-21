@@ -14,7 +14,7 @@ In pred_SET.json, titles the model did not answer (after two retries) are null, 
 Answers are cached (runs/cache.sqlite): the same call is never paid twice. The run refuses to start, and stops, when the total
 spent on the key reaches --budget (default $60; the key itself is capped at $70).
 Titles quoted in the prompt between « » are examples: they are left out of the scores.
-Key: OPENROUTER_API_KEY in ~/.Renviron (never printed)."""
+Key: OPENROUTER_API_KEY in the environment (e.g. an Onyxia secret), else in ~/.Renviron (never printed)."""
 import argparse, concurrent.futures as cf, csv, hashlib, json, os, random, re, sqlite3, sys, threading, time, urllib.error, urllib.request
 import numpy as np
 
@@ -25,11 +25,23 @@ SCHEMA = {"type": "json_schema", "json_schema": {"name": "labels", "strict": Tru
         "type": "object", "additionalProperties": False, "required": ["id", "categories"], "properties": {
             "id": {"type": "integer"}, "categories": {"type": "array", "items": {"type": "string", "enum": K}}}}}}}}}
 
-def api_key():
-    for line in open(os.path.expanduser("~/.Renviron")):
-        m = re.match(r"\s*OPENROUTER_API_KEY\s*=\s*[\"']?([^\"'\s]+)", line)
-        if m: return m.group(1)
-    sys.exit("OPENROUTER_API_KEY is not in ~/.Renviron")
+def env_key(name):
+    """An API key: the environment first (Onyxia secrets, or an exported variable), then ~/.Renviron (the last
+    definition wins, as in R; a value is quoted or stops at a space or a #). Never printed."""
+    v = os.environ.get(name, "").strip()
+    if v: return v
+    f, found = os.path.expanduser("~/.Renviron"), None
+    if os.path.isfile(f):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                m = re.match(r"""\s*(?:export\s+)?%s\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#"']*))""" % re.escape(name), line)
+                if m:
+                    val = next((g for g in m.groups() if g is not None), "").strip()
+                    if val: found = val
+    if found: return found
+    sys.exit(name + " is neither in the environment nor in ~/.Renviron")
+
+def api_key(): return env_key("OPENROUTER_API_KEY")
 
 KEY, OFFLINE, ARGS = None, False, None; lock = threading.Lock()
 
