@@ -20,6 +20,11 @@ sample_params <- list(min_share_fr = 0.9,
 # make sense for the samples with the survey (respondents, nonsharers).
 # Account types of the editorial file (R/analyse_editorial.R) whose owners are left out of the samples (curators' work accounts)
 editor_account_types <- c("deezer_editor_fr", "deezer_editor_other_country", "deezer_brand_account")
+# Other users' playlists played from: their creator is an institution (not an individual) when the account has more
+# than creator_min_followers followers and more than creator_min_ratio followers per account it follows
+# (decision 2026-12-21; R/analyse_played_types.R, read_creator_types())
+creator_min_followers <- 25
+creator_min_ratio     <- 5
 use_socdem    <- FALSE
 s3_prefix     <- "attachments_playlists_pooled"   # one targets store (earlier stores: attachments_playlists_control, attachments_playlists)
 
@@ -282,6 +287,7 @@ global_targets <- list(
   tar_target(s3_etags,             s3_etags_listing(), cue = tar_cue("always")),
   # (the etags_* targets: each download reruns only when its own files change on S3)
   tar_target(etags_fixed_inputs,   etags_of(s3_etags, c("records_w3/playlists_played/automatic_favourites_ids.csv",
+                                                        "records_w3/playlists_played/creator_followers.csv",
                                                         "records_w3/playlists_editorial/deezer_editorial_playlists.csv",
                                                         "records_w3/playlists_editorial/editorial_annotated.csv",
                                                         unlist(purrr::map(gold_sets, "s3_key")))),
@@ -292,6 +298,12 @@ global_targets <- list(
   tar_target(automatic_favourites_file, { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_played/automatic_favourites_ids.csv",
                                                       temp_path("automatic_favourites_ids.csv")) },
                                     format = "file", repository = "local"),
+  # Creators of the other users' playlists played from: followers and followees of the account (Deezer API,
+  # scripts/fetch_creator_followers.py and fetch_creator_followings.py; hashed creator key, no account id)
+  tar_target(creator_followers_file, { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_played/creator_followers.csv",
+                                                      temp_path("creator_followers.csv")) },
+                                    format = "file", repository = "local"),
+  tar_target(creator_types,        read_creator_types(creator_followers_file, creator_min_followers, creator_min_ratio)),
   tar_target(playlists_raw_all,    make_playlist_data(users = user_ids, automatic_favourites_file)),
   # GPT-5.1 labels (legacy): listing (with ETags) re-run every time; used by the classifier diagnostics only.
   tar_target(playlists_annotation_data_files, list_playlists_annotation_data_files(),
@@ -634,7 +646,8 @@ sample_targets <- tar_map(
   st(played_type_shares,   summarise_played_type_shares(played_playlists, annotation_production_input,
                                                         annotation_production_labels, dsl_gold,
                                                         sheets = dsl_sheets_by_sample[[sample]], frame_pi = frame_pi,
-                                                        round3_frame_file = annotation_validation_frame_round3),
+                                                        round3_frame_file = annotation_validation_frame_round3,
+                                                        creator_types = creator_types),
                            format = "rds", repository = "local"),
   st(gg_played_type_shares, plot_played_type_shares(played_type_shares), repository = "local", format = "file"),
   st(playlist_types_numbers, bind_rows(misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,

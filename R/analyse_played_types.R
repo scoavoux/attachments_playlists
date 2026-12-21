@@ -4,14 +4,60 @@
 #   own        the members' own playlists, played by their owner (played_playlists$own, favourites excluded);
 #              gold personal_ctl (simple random sample of the own playlists: d = 1)
 #   friends    other users' playlists they played from (played_playlists$other, stratum friends of the production
-#              input); gold friends_ctl (proportional to plays: d = plays)
+#              input); gold friends_ctl (proportional to plays: d = plays). Also given by creator, institution or
+#              individual (sources friends_inst and friends_ind, read_creator_types()): they add up to friends
 #   editorial  Deezer-side playlists they played from (stratum editorial); gold editorial + pilot (d = plays)
 # A playlist's stratum is the one of the production input. Not counted: favourites, plays outside playlists
 # (albums, radio, algorithmic mixes), played-from playlists without a usable title (not annotated), and plays by
 # other members of a member's own playlist (it is in the own stratum, whose weights are the owner's plays).
 
 played_sources <- c(own = "Own playlists", friends = "Other users' playlists", editorial = "Editorial playlists",
-                    others = "All played-from playlists", all = "All playlists")
+                    others = "All played-from playlists", all = "All playlists",
+                    friends_inst = "Other users' playlists: institutional creators",
+                    friends_ind = "Other users' playlists: individuals")
+
+# The creator of a played-from playlist of another user: an institution (label, media, brand, professional curator
+# that is not Deezer) or an individual. Decision 2026-12-21 (notes/editorial_file_audit.md, section 7): a creator is
+# an institution when its ACCOUNT has more than min_followers followers AND more than min_ratio followers per
+# account it follows (followees; at least 1). The ratio sets apart the "social" users, who have followers because
+# they follow many accounts. Chosen against 545 creators coded by hand: 22 errors (4.0%). A playlist's number of
+# fans was rejected: it tells how popular the playlist is, not who made it.
+# creator_file: one row per playlist (scripts/build_creator_followers.py): playlist_id, creator_key (salted hash),
+# profile, followers, followees (fetched only above 10 followers). A hidden or deleted profile is an individual.
+# Returns playlist_id, creator ("institution" / "individual"). A playlist that is not in the file is an individual's
+# for the analysis (playlists of the panel's own users, never looked up).
+read_creator_types <- function(creator_file, min_followers, min_ratio){
+  d <- read_csv(creator_file, col_types = cols(playlist_id = "c", creator_key = "c", profile = "c", followers = "d", followees = "d")) |>
+    mutate(playlist_id = normid_r(playlist_id)) |> filter(!is.na(playlist_id))
+  if(anyDuplicated(d$playlist_id)) stop("a playlist is twice in the creator file")
+  if(any(!is.na(d$followers) & d$followers > min_followers & is.na(d$followees)))
+    stop("the creator file has no followee count for some creators above ", min_followers, " followers: fetch them (scripts/fetch_creator_followings.py)")
+  d |> transmute(playlist_id, creator_key,
+                 creator = if_else(!is.na(followers) & followers > min_followers & followers / pmax(followees, 1) > min_ratio,
+                                   "institution", "individual", missing = "individual"))
+}
+
+# The stratum of other users' playlists (friends) split by creator, as two DOMAINS of that stratum: the sample of
+# hand codes was drawn in the whole stratum, so each domain keeps the whole draw with its inclusion probabilities,
+# and the drawn playlists outside the domain get weight 0 (as dsl_gold_in_pop() does for a subpopulation). The
+# stratum itself is not changed: the validation samples and their frames were drawn in it.
+# x: list(pop, gold) of the friends stratum; inst: playlist ids of institutions. Returns list(friends_inst, friends_ind).
+played_creator_domains <- function(x, inst){
+  g <- x$gold
+  if(nrow(g) && (!"pi" %in% names(g) || anyNA(g$pi))){
+    # older sample without stored probabilities: those of the draw in the whole stratum (as dsl_shares() computes them)
+    if("pi" %in% names(g) && any(!is.na(g$pi))) stop("some drawn playlists have a stored inclusion probability and others not")
+    g$pi <- dsl_inclusion(x$pop$d, nrow(g))[match(g$playlist_id, x$pop$playlist_id)]
+    if(anyNA(g$pi)) stop("drawn playlists outside the population")
+  }
+  dom <- function(is_in){
+    gd <- g; out <- !is_in(gd$playlist_id)
+    gd$w[out] <- 0
+    for(k in grep("^(an|gold)_", names(gd), value = TRUE)) gd[[k]][out] <- 0L
+    list(pop = x$pop[is_in(x$pop$playlist_id), ], gold = gd)
+  }
+  list(friends_inst = dom(function(id) id %in% inst), friends_ind = dom(function(id) !id %in% inst))
+}
 
 played_type_populations <- function(played_playlists, production_input_file, production_labels){
   an_cols <- paste0("an_", type_order)
@@ -98,6 +144,7 @@ played_own_strata <- function(pop, dsl_gold, sheets, round3_frame_file = charact
 summarise_played_type_shares <- function(played_playlists, production_input_file, production_labels, dsl_gold,
                                          sheets = dsl_sheets_by_sample$control, frame_pi = NULL,
                                          round3_frame_file = character(0), max_noframe = 0.01,
+                                         creator_types = NULL,
                                          filename = out_path("played_types_shares.csv")){
   pops <- played_type_populations(played_playlists, production_input_file, production_labels)
   if(!"coded" %in% names(dsl_gold)) dsl_gold$coded <- TRUE
@@ -128,16 +175,35 @@ summarise_played_type_shares <- function(played_playlists, production_input_file
            n_playlists = nrow(x$pop), plays = sum(x$pop$w), plays_noframe = x$plays_noframe %||% NA_real_, pi_source = x$pi_source)
   }))
   by_source <- purrr::map(by_source, ~ purrr::map(.x, ~ .x[c("pop", "gold")]))
+  main <- names(by_source)   # own, friends, editorial: the strata that add up to all the playlists
+  cov_creator <- NULL
+  if(!is.null(creator_types)){
+    # other users' playlists by creator (institution / individual): two domains of the friends stratum
+    inst <- creator_types$playlist_id[creator_types$creator == "institution"]
+    fr <- by_source$friends[[1]]
+    doms <- played_creator_domains(fr, inst)
+    message(sprintf("other users' playlists by creator: %d of %d playlists are in the creator file; institutions hold %.1f%% of the stratum's plays",
+                    sum(fr$pop$playlist_id %in% creator_types$playlist_id), nrow(fr$pop), 100 * sum(doms$friends_inst$pop$w) / sum(fr$pop$w)))
+    for(s in names(doms)) by_source[[s]] <- setNames(list(doms[[s]]), s)
+    drawn_in <- function(x) x$gold$w != 0
+    design <- bind_rows(design, purrr::imap_dfr(doms, function(x, s){
+      coded <- if("coded" %in% names(x$gold)) x$gold$coded else rep(TRUE, nrow(x$gold))
+      tibble(source = s, stratum = s, sheets = paste(sheets$friends, collapse = " + "), n_gold = sum(coded & drawn_in(x)),
+             n_drawn_not_coded = sum(!coded & drawn_in(x)), n_playlists = nrow(x$pop), plays = sum(x$pop$w),
+             plays_noframe = NA_real_, pi_source = "domain of the friends stratum") }))
+    cov_creator <- purrr::imap_dfr(doms, ~ tibble(source = .y, plays_total = NA_real_, plays_typed = sum(.x$pop$w),
+                                                  n_playlists_typed = nrow(.x$pop), share_typed = NA_real_))
+  }
   flat <- function(src) unname(purrr::list_flatten(unname(by_source[src])))
   res <- bind_rows(
     purrr::map(setNames(names(by_source), names(by_source)), ~ dsl_shares(flat(.x)) |> mutate(source = .x)) |> bind_rows(),
     dsl_shares(flat(c("friends", "editorial"))) |> mutate(source = "others"),
-    dsl_shares(flat(names(by_source))) |> mutate(source = "all")) |>
+    dsl_shares(flat(main)) |> mutate(source = "all")) |>
     mutate(source_label = unname(played_sources[source])) |>
     select(source, source_label, everything())
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(res, filename)
-  cov <- attr(pops, "coverage") |> mutate(plays_other_of_own = attr(pops, "plays_other_of_own"))
+  cov <- bind_rows(attr(pops, "coverage"), cov_creator) |> mutate(plays_other_of_own = attr(pops, "plays_other_of_own"))
   write_csv(cov, paste0(tools::file_path_sans_ext(filename), "_coverage.csv"))
   write_csv(design, paste0(tools::file_path_sans_ext(filename), "_design.csv"))
   attr(res, "coverage") <- cov
@@ -186,7 +252,8 @@ misc_played_types <- function(played_type_shares){
   # sources with a sheet coded in part: said in the description of their numbers (the interval is not reliable)
   des <- attr(played_type_shares, "design")
   part <- if(is.null(des)) character() else unique(des$source[des$n_gold > 0 & des$n_drawn_not_coded > 0])
-  if(length(part)) part <- c(part, "all", if(any(part %in% c("friends", "editorial"))) "others")
+  if(length(part)) part <- c(part, "all", if(any(part %in% c("friends", "editorial"))) "others",
+                             if("friends" %in% part) c("friends_inst", "friends_ind"))
   out <- bind_rows(
     played_type_shares |> pivot_longer(c(share_dsl, lo, hi, share_pred), names_to = "m") |>
       transmute(name = str_glue("played_share_{source}_{slugify(outcome)}_{m}"), value,
