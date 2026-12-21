@@ -735,7 +735,7 @@ sample_targets <- tar_map(
   st(first_names_gold_check, first_names_gold_counts(playlists, dsl_gold, first_names,
                                                      sheets = c(dsl_sheets_by_sample[[sample]]$own, dsl_sheets_by_sample[[sample]]$own_plays)),
                            repository = "local"),
-  st(first_names_sensitivity, first_names_sensitivity(playlists, played_playlists$own, dsl_gold,
+  st(first_names_sensitivity, analyse_first_names_sensitivity(playlists, played_playlists$own, dsl_gold,
                                                       c(list(main = first_names), first_names_variants),
                                                       sheets = c(dsl_sheets_by_sample[[sample]]$own, dsl_sheets_by_sample[[sample]]$own_plays)),
                            format = "rds", repository = "local"),

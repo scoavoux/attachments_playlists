@@ -692,7 +692,7 @@ fn500 <- quiet(build_first_names_lookup(zipf, min_births = 500, filename = out_p
 acc_k <- mkp("K", c("Xaviera", "Xaviera chill", "Léa")) %>% mutate(playlist_id = c("1", "2", "3"), an_genre = 0L, an_period = 0L, an_moment = 0L,
                                                                     an_mood = 0L, an_top = 0L, an_context = 0L, an_event = 0L)
 made_up_titles <- c(made_up_titles, "Xaviera chill")
-sens <- quiet(first_names_sensitivity(acc_k, NULL, gold_b, list(main = fn, min_births_500 = fn500), sheets = "personal"))
+sens <- quiet(analyse_first_names_sensitivity(acc_k, NULL, gold_b, list(main = fn, min_births_500 = fn500), sheets = "personal"))
 sn <- sens$summary %>% filter(measure == "share_person_playlists_named")
 check("B27c sensitivity: the share of person playlists with a name moves with the lookup (1/3 at 2,000 births, 3/3 at 500)",
       eq(sn$value[sn$lookup == "main"], 1 / 3) && eq(sn$value[sn$lookup == "min_births_500"], 1) && setequal(unique(sens$gold$lookup), c("main", "min_births_500")))
