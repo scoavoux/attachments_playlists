@@ -62,7 +62,8 @@ build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
     d <- read_csv(f, col_types = cols(.default = "c"))
     if(!"pi" %in% names(d)) d$pi <- NA_character_
     if(!"sheet" %in% names(d)) d$sheet <- NA_character_
-    d |> transmute(sample_id, playlist_id, pi = as.numeric(pi), sheet_drawn = sheet) }) |> bind_rows() |>
+    d |> transmute(sample_id, playlist_id, pi = as.numeric(pi), sheet_drawn = sheet, title_drawn = norm_title(str_trim(title))) }) |>
+    bind_rows() |>
     # the round-2 file repeats the editorial rows of the first draw: same id, same playlist
     distinct(sample_id, playlist_id, .keep_all = TRUE)
   if(anyDuplicated(smp$sample_id)) stop("a sample id points to two playlists in the sample files")
@@ -76,15 +77,21 @@ build_dsl_gold <- function(final_files, sample_files, coder = "coder1"){
       (\(d) if(anyNA(d$sample_ids) || any(!nzchar(str_trim(d$sample_ids)))) stop(sh, ": rows without sample id") else d)() |>
       apply_decisions(no_corr) |> set_contested() |>
       separate_rows(sample_ids, sep = "\\s+") |> filter(sample_ids != "") |>
-      transmute(sheet = sh, stratum = dsl_sheet_stratum[[sh]], sample_id = sample_ids,
+      transmute(sheet = sh, stratum = dsl_sheet_stratum[[sh]], sample_id = sample_ids, title_coded = title_norm,
                 across(all_of(annotation_categories), ~ .x, .names = "gold_{.col}")) |>
       left_join(smp, by = "sample_id", relationship = "many-to-one")
   }) |> bind_rows()
   if(!nrow(out)) stop("no validation sheet among the final files")
   if(anyNA(out$playlist_id)) stop(sum(is.na(out$playlist_id)), " coded sample ids are not in the sample files")
   if(anyDuplicated(out$sample_id)) stop("a sample id is coded twice")
-  out <- out |> select(-sheet_drawn) |> mutate(coded = TRUE)
-  todo <- smp |> filter(!is.na(pi), sheet_drawn %in% out$sheet, !sample_id %in% out$sample_id)
+  # the codes are matched to the playlists by sample id alone: a sheet written for another draw (the sample redrawn
+  # while the old sheets were kept) would match too, to the wrong playlists. The title and the sheet must agree.
+  bad <- out |> filter(is.na(title_drawn) | title_coded != title_drawn | (!is.na(sheet_drawn) & sheet_drawn != sheet))
+  if(nrow(bad)) stop(nrow(bad), " coded sample ids do not have the title or the sheet of the playlist drawn under that id (",
+                     paste(names(table(bad$sheet)), table(bad$sheet), collapse = ", "),
+                     "): the coded sheet is not the one of the sample file (sample drawn again?)")
+  out <- out |> select(-sheet_drawn, -title_drawn, -title_coded) |> mutate(coded = TRUE)
+  todo <- smp |> select(-title_drawn) |> filter(!is.na(pi), sheet_drawn %in% out$sheet, !sample_id %in% out$sample_id)
   if(nrow(todo)){
     message("validation sheets partly coded (drawn playlists without code yet): ",
             paste(names(table(todo$sheet_drawn)), table(todo$sheet_drawn), collapse = ", "))
@@ -120,25 +127,36 @@ dsl_inclusion <- function(d, n){
 }
 
 # DSL total of one outcome in one stratum. pop_w, pop_yhat: analysis weight and predicted outcome of every playlist of
-# the population; gold: the drawn playlists (w, inclusion probability pi, yhat, y). A drawn playlist without hand code
-# for the outcome (y NA, contested) is left out and the correction scaled up by n / n_ok (missing at random).
+# the population; gold: the drawn playlists (w, inclusion probability pi, yhat, y).
+# A drawn playlist outside the population (domain estimation, w = 0: dsl_gold_in_pop()) contributes exactly 0,
+# whether it is coded or not: it stays in the variance of the draw and is not part of the units "to code".
+# A drawn playlist of the population without hand code for the outcome (y NA: contested code, or batch not coded
+# yet) is left out and the correction scaled up by n / k, the drawn and the coded playlists OF THE POPULATION
+# (missing at random). Before 2026-12-20 the ratio was taken over the whole draw, units outside the population
+# counted as coded: with contested codes this pulled the correction of a domain towards 0 (Gemini review, F2).
+# n_gold: the coded playlists of the population. With none, the stratum is not corrected for this outcome
+# (correction 0, no variance), as a stratum without sample; with one, corrected without variance.
 dsl_total <- function(pop_w, pop_yhat, gold_w, gold_pi, gold_yhat, gold_y){
-  if(!length(gold_y))   # stratum without hand-coded sample: prediction only
-    return(tibble(total_pred = sum(pop_w * pop_yhat), correction = 0, var = NA_real_, weight = sum(pop_w),
-                  n_gold = 0L, n_pop = length(pop_w)))
+  none <- tibble(total_pred = sum(pop_w * pop_yhat), correction = 0, var = NA_real_, weight = sum(pop_w),
+                 n_gold = 0L, n_pop = length(pop_w))
+  if(!length(gold_y)) return(none)   # stratum without hand-coded sample: prediction only
   if(anyNA(pop_w) || anyNA(pop_yhat) || anyNA(gold_w) || anyNA(gold_pi)) stop("NA weight, prediction or inclusion probability")
-  ok <- !is.na(gold_y) & !is.na(gold_yhat)
-  n <- length(gold_y); k <- sum(ok)
-  z <- gold_w[ok] * (gold_y[ok] - gold_yhat[ok]) / gold_pi[ok]; a <- 1 - gold_pi[ok]
-  corr <- if(k) sum(z) * n / k else NA_real_
-  # two phases: the draw (Hajek, df factor counting the non-certainty units, Deville) and the coded subset (MCAR)
+  dom <- gold_w != 0
+  ok <- dom & !is.na(gold_y) & !is.na(gold_yhat)
+  n <- sum(dom); k <- sum(ok)
+  if(k == 0) return(none)            # no coded playlist of the population (none drawn in it, or none coded yet)
+  r <- n / k
+  z <- gold_w[ok] * (gold_y[ok] - gold_yhat[ok]) / gold_pi[ok]; a <- 1 - gold_pi[ok]; a0 <- 1 - gold_pi[!dom]
+  # two phases: the draw (Hajek, df factor counting the non-certainty units, Deville), its sums over the whole draw
+  # estimated from the coded units (times r) and the units outside the population (z = 0); the coded subset (MCAR)
   v <- if(k > 1){
-    B <- if(sum(a) > 0) sum(a * z) / sum(a) else 0
-    df <- if(sum(a) > 0) 1 - sum((a / sum(a))^2) else 1
-    v1 <- if(sum(a) == 0) 0 else if(df > 0) (n / k) / df * sum(a * (z - B)^2) else NA_real_
+    A <- sum(a0) + r * sum(a)
+    B <- if(A > 0) r * sum(a * z) / A else 0
+    df <- if(A > 0) 1 - (sum(a0^2) + r * sum(a^2)) / A^2 else 1
+    v1 <- if(A == 0) 0 else if(df > 0) (r * sum(a * (z - B)^2) + sum(a0) * B^2) / df else NA_real_
     v2 <- n * (n - k) / (k * (k - 1)) * sum((z - mean(z))^2)
     v1 + v2 } else NA_real_
-  tibble(total_pred = sum(pop_w * pop_yhat), correction = corr, var = v, weight = sum(pop_w),
+  tibble(total_pred = sum(pop_w * pop_yhat), correction = sum(z) * r, var = v, weight = sum(pop_w),
          n_gold = k, n_pop = length(pop_w))
 }
 
@@ -179,11 +197,12 @@ dsl_shares <- function(strata, cats = type_order, level = 0.95){
                                                    s$gold$w, s$gold$pi, f(mat(s$gold, "an_")), f(mat(s$gold, "gold_")))) |>
       bind_rows()
     W <- sum(t$weight)
-    # weight_corrected: share of the weight in strata that have hand codes (1 = fully corrected; under 1 the estimate
-    # mixes corrected and uncorrected strata and has no standard error; 0 = production labels only)
+    # weight_corrected: share of the weight in strata that have hand codes AND a variance (at least two coded
+    # playlists of the population). 1 = fully corrected; under 1 the estimate mixes corrected and uncorrected strata
+    # (or strata corrected with a single playlist) and has no standard error; 0 = production labels only
     tibble(outcome = name, share_pred = sum(t$total_pred) / W, share_dsl = (sum(t$total_pred) + sum(t$correction)) / W,
            se = sqrt(sum(t$var)) / W, n_gold = sum(t$n_gold), n_pop = sum(t$n_pop),
-           weight_corrected = sum(t$weight[t$n_gold > 0]) / W)
+           weight_corrected = sum(t$weight[t$n_gold > 0 & !is.na(t$var)]) / W)
   }) |> bind_rows() |>
     mutate(lo = share_dsl - q * se, hi = share_dsl + q * se,
            family = unname(fam_map[outcome])) |>
@@ -224,12 +243,10 @@ dsl_gold_in_pop <- function(dsl_gold, pop, sheets, pi = NULL){
     m <- left_join(g, popj, by = "playlist_id", relationship = "many-to-one")
     out <- is.na(m$w)
     m$w[out] <- 0
-    # outside the domain: contribution exactly 0, whatever the hand code (a contested code, NA, must not make the
-    # unit "not coded" and scale the correction up). A drawn playlist not coded YET stays without code, in the
-    # domain or outside: the scaling drawn / coded must be the one of the whole draw.
-    done <- if("coded" %in% names(m)) m$coded else rep(TRUE, nrow(m))
+    # outside the domain: contribution exactly 0, whatever the hand code, contested (NA) or not made yet. dsl_total()
+    # recognises these units by w = 0 and scales the correction by drawn / coded among the units of the domain only.
     for(k in grep("^an_", names(m), value = TRUE)) m[[k]][out] <- 0L
-    for(k in grep("^gold_", names(m), value = TRUE)) m[[k]][out & done] <- 0L
+    for(k in grep("^gold_", names(m), value = TRUE)) m[[k]][out] <- 0L
     attr(m, "n_dropped") <- n_noframe; attr(m, "n_outside") <- sum(out); attr(m, "pi_source") <- "frame"
     return(m)
   }

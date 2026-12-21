@@ -104,7 +104,9 @@ annotation_validation_sheets_r3 <- c("own_ns", "own_sh", "friends_resp")
 # the playlists they played from fetched (scripts/list_missing_played_playlists.R, then the API fetch) and the
 # input rebuilt. Until then nothing is drawn; until its sheets are coded, the respondents' and non-sharers' shares
 # of plays are corrected with the older simple random sample (own playlists) or not at all (other users').
-annotation_draw_round3 <- TRUE
+# Drawn and frozen on S3 on 2026-12-20: FALSE since then, so that a lost S3 object gives an empty target, not a
+# new draw under the same sample ids (the draw also refuses to run while round-3 sheets are on S3).
+annotation_draw_round3 <- FALSE
 # Annotation strategies (R/annotation_strategies.R), scored on the search set (tuning: annotation_strategy_scores)
 # and on every validation sample (annotation_validation_scores, the numbers the paper reports).
 # Predictions are FETCHED from S3 (records_w3/playlists_annotations_gold/predictions/)
@@ -376,7 +378,7 @@ global_targets <- list(
   tar_target(annotation_validation_frame_round3, fetch_round3_frame(annotation_validation_sample_round3),
                                     format = "file", repository = "local"),
   tar_target(annotation_validation_sheets_round3, if(length(annotation_validation_sample_round3))
-                                      write_annotation_validation_sheets(annotation_validation_sample_round3) else character(0),
+                                      write_annotation_validation_sheets(annotation_validation_sample_round3, coders = "coder1") else character(0),   # one coder
                                     format = "file", repository = "local"),
   tar_target(annotation_validation_final, fetch_validation_final(c("personal", "pilot", annotation_validation_sheets_r2,
                                                                    annotation_validation_sheets_r3)),

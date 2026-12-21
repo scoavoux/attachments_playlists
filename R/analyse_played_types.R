@@ -47,11 +47,13 @@ played_type_populations <- function(played_playlists, production_input_file, pro
 # (stored inclusion probabilities); a stratum without codes yet, or a sample without such sheets (control group),
 # falls back on the simple random sample of own playlists `sheets$own` (pi = n / N within the stratum).
 # Own playlists that were not in the frame of the draw (none, unless the plays or the input changed since) are put
-# in the last stratum: stops if they hold more than max_noframe of the own plays.
+# in the last stratum: stops if they hold more than max_noframe of the own plays. They could not be drawn, so their
+# labels are not corrected: each stratum's element plays_noframe gives their plays (written to the design file).
 played_own_strata <- function(pop, dsl_gold, sheets, round3_frame_file = character(0), max_noframe = 0.01){
-  srs <- function(p){
+  srs <- function(p, plays_noframe = NA_real_){
     g <- dsl_gold_in_pop(dsl_gold |> mutate(pi = NA_real_), p, sheets$own)   # simple random sample: stored pi not used
-    list(pop = p, gold = g, sheets = sheets$own, pi_source = if(nrow(g)) "population" else "none (not corrected)")
+    list(pop = p, gold = g, sheets = sheets$own, pi_source = if(nrow(g)) "population" else "none (not corrected)",
+         plays_noframe = plays_noframe)
   }
   ps <- sheets$own_plays
   if(!length(ps) || !length(round3_frame_file)) return(list(own = srs(pop)))
@@ -66,12 +68,14 @@ played_own_strata <- function(pop, dsl_gold, sheets, round3_frame_file = charact
     if(sum(pop$w[no_frame]) > max_noframe * sum(pop$w)) stop("too many own plays outside the frame of the round-3 draw")
     pop$design[no_frame] <- ps[length(ps)]
   }
+  pop$.noframe <- no_frame
   out <- purrr::map(setNames(ps, ps), function(sh){
     p <- pop |> filter(design == sh) |> select(-design)
     if(!nrow(p)) return(NULL)
-    if(!any(dsl_gold$sheet == sh & dsl_gold$coded)) return(srs(p))
+    nf <- sum(p$w[p$.noframe]); p <- select(p, -.noframe)
+    if(!any(dsl_gold$sheet == sh & dsl_gold$coded)) return(srs(p, nf))
     g <- dsl_gold_in_pop(dsl_gold, p, sh)
-    list(pop = p, gold = g, sheets = sh, pi_source = attr(g, "pi_source"))
+    list(pop = p, gold = g, sheets = sh, pi_source = attr(g, "pi_source"), plays_noframe = nf)
   })
   purrr::compact(out)
 }
@@ -81,26 +85,47 @@ played_own_strata <- function(pop, dsl_gold, sheets, round3_frame_file = charact
 # (sheet, playlist_id, pi) of inclusion probabilities in the frame of the draws proportional to plays, for a sample
 # that is a subpopulation of that frame (non-sharers; see R/annotation_dsl.R). round3_frame_file: the frames of the
 # round-3 draw (design strata of the own playlists, played_own_strata()).
+# The design file (<filename>_design.csv) has one row per design stratum, with two warnings in figures:
+# - plays_noframe: plays of the stratum's playlists that were NOT in the frozen frame of its round-3 sheet (the
+#   input or the plays changed since the draw: a new fetch of titles, a rule that moves playlists between strata).
+#   They could not be drawn: their labels are not corrected and the interval ignores them. NA for a sheet without
+#   frozen frame. A warning is raised above max_noframe of the stratum's plays (own playlists: it stops, see
+#   played_own_strata()).
+# - n_drawn_not_coded: a sheet coded in part. The estimate is unbiased (batches are random parts of the sheet) but
+#   its interval is NOT reliable while the plays are concentrated on a few playlists: on made-up data with the
+#   concentration of the plays, the 95% interval covered the truth 40 to 94% of the time
+#   (notes/review_gemini_2026-12-20_round3/verdicts.md). Quote a share of plays only from sheets coded in full.
 summarise_played_type_shares <- function(played_playlists, production_input_file, production_labels, dsl_gold,
                                          sheets = dsl_sheets_by_sample$control, frame_pi = NULL,
-                                         round3_frame_file = character(0),
+                                         round3_frame_file = character(0), max_noframe = 0.01,
                                          filename = out_path("played_types_shares.csv")){
   pops <- played_type_populations(played_playlists, production_input_file, production_labels)
   if(!"coded" %in% names(dsl_gold)) dsl_gold$coded <- TRUE
+  frame3 <- if(length(round3_frame_file)) read_csv(round3_frame_file, col_types = cols(.default = "c")) |>
+    transmute(sheet, playlist_id = normid_r(playlist_id)) else tibble(sheet = character(), playlist_id = character())
   # by source, the list of its design strata (one, except the own playlists of a sample with several round-3 sheets)
   by_source <- purrr::imap(pops, function(p, s){
     if(s == "own") return(played_own_strata(p, dsl_gold, sheets, round3_frame_file))
     g <- dsl_gold_in_pop(dsl_gold, p, sheets[[s]], pi = frame_pi)
+    # playlists of the population that were not in the frozen frame of the stratum's round-3 sheet
+    fr <- frame3$playlist_id[frame3$sheet %in% sheets[[s]]]
+    nf <- if(length(fr)) sum(p$w[!p$playlist_id %in% fr]) else NA_real_
+    if(!is.na(nf) && nf > max_noframe * sum(p$w))
+      warning(sprintf("DSL plays, %s: %.1f%% of the plays come from playlists that were not in the frame of the round-3 draw (%s): they could not be drawn, their labels are NOT corrected",
+                      s, 100 * nf / sum(p$w), paste(sheets[[s]], collapse = " + ")))
     setNames(list(list(pop = p, gold = g, sheets = sheets[[s]],
-                       pi_source = if(nrow(g)) attr(g, "pi_source") else "none (not corrected)")), s)
+                       pi_source = if(nrow(g)) attr(g, "pi_source") else "none (not corrected)", plays_noframe = nf)), s)
   })
   design <- purrr::imap_dfr(by_source, function(l, s) purrr::imap_dfr(l, function(x, nm){
     k <- if("coded" %in% names(x$gold)) sum(x$gold$coded) else nrow(x$gold)
     message(sprintf("DSL plays, %s, stratum %s (%s): %d playlists, %d drawn playlists coded, %d drawn not coded yet (%d outside the population kept with weight 0, %d dropped); pi from the %s",
                     s, nm, paste(x$sheets, collapse = " + "), nrow(x$pop), k, nrow(x$gold) - k,
                     attr(x$gold, "n_outside") %||% 0L, attr(x$gold, "n_dropped") %||% 0L, x$pi_source))
+    if(k > 0 && nrow(x$gold) > k)
+      warning(sprintf("DSL plays, %s, stratum %s: sheet coded in part (%d of %d drawn playlists): the interval is not reliable until the sheet is coded in full",
+                      s, nm, k, nrow(x$gold)))
     tibble(source = s, stratum = nm, sheets = paste(x$sheets, collapse = " + "), n_gold = k, n_drawn_not_coded = nrow(x$gold) - k,
-           n_playlists = nrow(x$pop), plays = sum(x$pop$w), pi_source = x$pi_source)
+           n_playlists = nrow(x$pop), plays = sum(x$pop$w), plays_noframe = x$plays_noframe %||% NA_real_, pi_source = x$pi_source)
   }))
   by_source <- purrr::map(by_source, ~ purrr::map(.x, ~ .x[c("pop", "gold")]))
   flat <- function(src) unname(purrr::list_flatten(unname(by_source[src])))
@@ -158,10 +183,14 @@ plot_played_type_shares <- function(played_type_shares, filename = out_path("pla
 # Numbers for misc_numbers: share of plays by type and source (DSL, bounds, uncorrected) and coverage.
 misc_played_types <- function(played_type_shares){
   cov <- attr(played_type_shares, "coverage")
+  # sources with a sheet coded in part: said in the description of their numbers (the interval is not reliable)
+  des <- attr(played_type_shares, "design")
+  part <- if(is.null(des)) character() else unique(des$source[des$n_gold > 0 & des$n_drawn_not_coded > 0])
+  if(length(part)) part <- c(part, "all", if(any(part %in% c("friends", "editorial"))) "others")
   out <- bind_rows(
     played_type_shares |> pivot_longer(c(share_dsl, lo, hi, share_pred), names_to = "m") |>
       transmute(name = str_glue("played_share_{source}_{slugify(outcome)}_{m}"), value,
-                description = str_glue("Share of plays from playlists, {source_label}, {outcome}: {c(share_dsl = 'DSL-corrected', lo = 'DSL 95% interval, low', hi = 'DSL 95% interval, high', share_pred = 'production labels, uncorrected')[m]}{ifelse(m != 'share_pred' & weight_corrected < 1, sprintf(' [ONLY %.0f%% of the plays are in strata with hand codes: the rest is NOT corrected, no interval]', 100 * weight_corrected), '')}")),
+                description = str_glue("Share of plays from playlists, {source_label}, {outcome}: {c(share_dsl = 'DSL-corrected', lo = 'DSL 95% interval, low', hi = 'DSL 95% interval, high', share_pred = 'production labels, uncorrected')[m]}{ifelse(m != 'share_pred' & weight_corrected < 1, sprintf(' [ONLY %.1f%% of the plays are in strata with hand codes: the rest is NOT corrected, no interval]', floor(1000 * weight_corrected) / 10), '')}{ifelse(m != 'share_pred' & source %in% part, ' [a validation sheet is coded in part: interval NOT reliable]', '')}")),
     played_type_shares |> distinct(source, weight_corrected) |>
       transmute(name = str_glue("played_cov_{source}_weight_corrected"), value = weight_corrected,
                 description = str_glue("Plays from playlists, {source}: share of the typed plays in strata with hand codes (1 = fully DSL-corrected)")),

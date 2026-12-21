@@ -135,13 +135,22 @@ write_annotation_validation_sheets <- function(sample_file, coders = c("coder1",
 # Filled validation sheet -> one row per title row (title_norm, sample_ids, title, link, comment, batch, the 9
 # categories). Samuel codes the 1s only: blanks stay NA unless blank_to_zero (an unfinished batch is all blank).
 # batches: worksheet names to read (default all).
+# A category cell holds 1, 0 or nothing. Anything else (a space, "?", a note typed in the wrong column) used to be
+# read as 1 without a word: it now stops, with the batches and columns concerned (Gemini review 2026-12-20, F4).
 read_validation_sheet <- function(f, batches = NULL, blank_to_zero = FALSE){
   sh <- readxl::excel_sheets(f); if(!is.null(batches)) sh <- intersect(sh, batches)
-  purrr::map(sh, ~ readxl::read_excel(f, sheet = .x, col_types = "text") |> mutate(batch = .x)) |>
+  d <- purrr::map(sh, ~ readxl::read_excel(f, sheet = .x, col_types = "text") |> mutate(batch = .x)) |>
     bind_rows() |>
-    mutate(across(all_of(annotation_categories),
-                  ~ if(blank_to_zero) as.integer(coalesce(.x, "0") != "0") else if_else(is.na(.x), NA_integer_, as.integer(.x != "0"))),
-           title_norm = norm_title(title))
+    mutate(across(all_of(annotation_categories), ~ na_if(str_trim(.x), "")))
+  bad <- d |> select(batch, all_of(annotation_categories)) |>
+    pivot_longer(-batch, names_to = "category", values_to = "v") |>
+    filter(!is.na(v), !v %in% c("0", "1", "0.0", "1.0")) |> count(batch, category)
+  if(nrow(bad)) stop(basename(f), ": category cells that are not 1, 0 or blank (", sum(bad$n), " cells): ",
+                     paste0(bad$batch, " ", bad$category, " (", bad$n, ")", collapse = ", "))
+  d |> mutate(across(all_of(annotation_categories),
+                     ~ if(blank_to_zero) as.integer(coalesce(.x, "0") %in% c("1", "1.0")) else
+                         if_else(is.na(.x), NA_integer_, as.integer(.x %in% c("1", "1.0")))),
+              title_norm = norm_title(title))
 }
 
 # Batches Samuel has declared done -> final codes, blanks turned to 0. Run only on his word that the batches are
@@ -153,10 +162,23 @@ finalize_validation_sheet <- function(filled_file, batches = NULL, upload = TRUE
     mutate(finalized = as.character(Sys.Date()))
   out <- sub("\\.xlsx$", "_final.csv", filled_file)
   key <- paste0(annotation_s3_folder, "/inputs/validation_sheets/final/", basename(out))
-  if(!file.exists(out) && s3_exists(key)) fetch_s3_file(key, out)   # batches finalized on another machine
-  if(file.exists(out)) d <- bind_rows(read_csv(out, col_types = cols(.default = "c")) |>
-                                        filter(!batch %in% d$batch) |>
-                                        mutate(across(all_of(annotation_categories), as.integer)), d)
+  # Batches finalized earlier: the copy on S3 is the reference (the pipeline reads it), the local one may be older
+  # (batches finalized on another machine) or newer (finalized with upload = FALSE). Both are read; a batch they
+  # code differently stops, unless it is one of the batches finalized now (Gemini review 2026-12-20, F11).
+  read_final <- function(x) read_csv(x, col_types = cols(.default = "c")) |> mutate(across(all_of(annotation_categories), as.integer))
+  prev <- if(file.exists(out)) read_final(out) |> filter(!batch %in% d$batch) else NULL
+  if(s3_exists(key)){
+    remote <- read_final(fetch_s3_file(key, tempfile(fileext = ".csv"))) |> filter(!batch %in% d$batch)
+    if(!is.null(prev)){
+      cmp <- function(x) x |> select(batch, sample_ids, all_of(annotation_categories)) |> arrange(batch, sample_ids)
+      both <- intersect(prev$batch, remote$batch)
+      if(!isTRUE(all.equal(cmp(filter(prev, batch %in% both)), cmp(filter(remote, batch %in% both)), check.attributes = FALSE)))
+        stop(basename(out), ": the local file and the one on S3 code a batch finalized earlier differently (",
+             paste(both, collapse = ", "), "): settle which is right before finalizing another batch")
+      prev <- bind_rows(prev, filter(remote, !batch %in% prev$batch))
+    } else prev <- remote
+  }
+  if(!is.null(prev)) d <- bind_rows(prev, d)
   d <- arrange(d, batch)
   write_csv(d, out)
   if(upload) initialize_s3()$put_object(Bucket = "scoavoux", Body = out, Key = key)
@@ -272,7 +294,7 @@ write_validation_eval_set <- function(final_file, tracks_file, sample_file, shee
     mutate(across(all_of(annotation_categories), as.integer), title = str_trim(title), title_norm = norm_title(title)) |>
     distinct(title_norm, .keep_all = TRUE) |>
     apply_decisions(no_corr) |> set_contested() |>
-    mutate(sample_id = str_extract(sample_ids, "^\\S+")) |>
+    mutate(sample_id = str_extract(str_trim(sample_ids), "^\\S+")) |>
     left_join(smp |> select(sample_id, playlist_id), by = "sample_id") |>
     left_join(art, by = "playlist_id") |>
     mutate(artists = coalesce(artists, "[]"), source = sheet)

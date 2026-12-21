@@ -200,6 +200,16 @@ draw_annotation_validation_round3 <- function(input_file, played_respondents, pl
     message("round-3 validation sample: not drawn yet (set annotation_draw_round3 to TRUE)")
     return(character(0))
   }
+  if(!grepl("_respondents\\.csv$", input_file)) stop("the round-3 validation sample can only be drawn from the respondents' input")
+  # A new draw gives the same sample ids (R0001...) to other playlists. Coding sheets of an earlier draw would then
+  # be matched to the wrong playlists, and write_annotation_validation_sheets() never overwrites a sheet: no draw
+  # while any round-3 sheet (blank, filled or final) is on S3 (Gemini review 2026-12-20, F1).
+  old <- unlist(lapply(c("blank", "filled", "final"), function(d)
+    list_s3_objects(paste0(annotation_s3_folder, "/inputs/validation_sheets/", d, "/validation_"), "scoavoux")[["Key"]]))
+  old <- old[grepl(paste0("/validation_(", paste(names(sizes), collapse = "|"), ")_"), old)]
+  if(length(old)) stop("round 3: the sample is not on S3 (", key, ") but ", length(old), " coding sheets of an earlier draw are (",
+                       paste(basename(old), collapse = ", "), "). Restore the sample, or move these sheets (and the local copies in ",
+                       dirname(dest), ") away before drawing again.")
   inp <- read_csv(input_file, col_types = cols(.default = "c", n_plays = "d")) |> mutate(playlist_id = normid_r(playlist_id))
   own_plays <- function(pp) pp$own |> filter(!is_fav, !is.na(pid)) |> mutate(playlist_id = normid_r(pid)) |>
     filter(!is.na(playlist_id)) |> group_by(playlist_id) |> summarise(n_plays = sum(n_plays), .groups = "drop")
