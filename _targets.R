@@ -293,6 +293,7 @@ global_targets <- list(
   # (the etags_* targets: each download reruns only when its own files change on S3)
   tar_target(etags_fixed_inputs,   etags_of(s3_etags, c("records_w3/playlists_played/automatic_favourites_ids.csv",
                                                         "records_w3/playlists_played/creator_followers.csv",
+                                                        "records_w3/playlists_played/creator_coding.csv",
                                                         "records_w3/playlists_editorial/deezer_editorial_playlists.csv",
                                                         "records_w3/playlists_editorial/editorial_annotated.csv",
                                                         "records_w3/playlists_editorial/former_curators.csv",
@@ -310,6 +311,13 @@ global_targets <- list(
                                                       temp_path("creator_followers.csv")) },
                                     format = "file", repository = "local"),
   tar_target(creator_types,        read_creator_types(creator_followers_file, creator_min_followers, creator_min_ratio)),
+  # The rule against 600 creators coded by hand (appendix): errors of the rule and of its neighbours
+  # (output/all/creator_rule_validation.csv). The coded sheet has account names: S3 only, never in the repo.
+  tar_target(creator_coding_file,  { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_played/creator_coding.csv",
+                                                      temp_path("creator_coding.csv")) },
+                                    format = "file", repository = "local"),
+  tar_target(creator_rule_validation, validate_creator_rule(creator_coding_file, creator_followers_file,
+                                                            creator_min_followers, creator_min_ratio)),
   tar_target(playlists_raw_all,    make_playlist_data(users = user_ids, automatic_favourites_file)),
   # GPT-5.1 labels (legacy): listing (with ETags) re-run every time; used by the classifier diagnostics only.
   tar_target(playlists_annotation_data_files, list_playlists_annotation_data_files(),
@@ -658,7 +666,8 @@ sample_targets <- tar_map(
   st(gg_played_type_shares, plot_played_type_shares(played_type_shares), repository = "local", format = "file"),
   st(playlist_types_numbers, bind_rows(misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,
                                                            type_prevalence_sim),
-                                       misc_played_types(played_type_shares)), repository = "local"),
+                                       misc_played_types(played_type_shares),
+                                       misc_creator_rule(creator_rule_validation)), repository = "local"),
 
   # Supplementary materials (R/analyse_supplementary.R) ------
   st(desc_stats,           compute_descriptive_stats(playlists, users, users_playlists), format = "rds"),

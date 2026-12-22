@@ -37,6 +37,59 @@ read_creator_types <- function(creator_file, min_followers, min_ratio){
                                    "institution", "individual", missing = "individual"))
 }
 
+# Check of the rule against hand codes (appendix). coding_file: 600 creators coded institution / individual by hand
+# from the account's name and playlists (records_w3/playlists_played/creator_coding.csv: one row per creator, with
+# one of its playlists, playlist_id, the link to the creator file). set: top500 = the 500 creators with the most
+# plays over the three samples (they hold about three quarters of the plays of other users' playlists); tail_pps =
+# 100 of the other creators, drawn with probability proportional to plays.
+# Every rule "more than f followers [and more than r followers per followee]" of the grid is scored: institutions
+# missed, individuals taken as institutions, error rate (unweighted, over creators). chosen: the pipeline's rule.
+# Followees are in the file above 10 followers only, so the grid starts there.
+validate_creator_rule <- function(coding_file, creator_file, min_followers, min_ratio,
+                                  followers_grid = c(10, 25, 50, 100, 200), ratio_grid = c(NA, 2, 5, 10),
+                                  filename = out_path("creator_rule_validation.csv")){
+  cr <- read_csv(creator_file, col_types = cols(playlist_id = "c", creator_key = "c", profile = "c", followers = "d", followees = "d")) |>
+    mutate(playlist_id = normid_r(playlist_id))
+  d <- read_csv(coding_file, col_types = cols(.default = "c")) |>
+    transmute(set, code, playlist_id = normid_r(playlist_id)) |>
+    left_join(cr, by = "playlist_id", relationship = "one-to-one")
+  if(anyNA(d$profile)) stop(sum(is.na(d$profile)), " coded creators are not in the creator file")
+  if(any(!d$code %in% c("institution", "individual"))) stop("creators without code (institution / individual)")
+  if(anyDuplicated(d$creator_key)) stop("a creator is coded twice")
+  if(!min_followers %in% followers_grid || !min_ratio %in% ratio_grid) stop("the pipeline's rule is not in the grid")
+  d <- d |> mutate(f = coalesce(followers, -1), ratio = f / pmax(coalesce(followees, 0), 1), inst = code == "institution")
+  grid <- tidyr::expand_grid(followers_gt = followers_grid, ratio_gt = ratio_grid)
+  res <- purrr::pmap_dfr(grid, function(followers_gt, ratio_gt){
+    p <- d$f > followers_gt & (is.na(ratio_gt) | d$ratio > ratio_gt)
+    bind_rows(mutate(d, set = "all", p = p), mutate(d, p = p)) |> group_by(set) |>
+      summarise(n = n(), n_institution = sum(inst), n_hidden = sum(profile != "visible"), missed = sum(inst & !p), false = sum(!inst & p),
+                .groups = "drop") |>
+      mutate(followers_gt = followers_gt, ratio_gt = ratio_gt, errors = missed + false, error_rate = errors / n,
+             chosen = followers_gt == min_followers & ratio_gt %in% min_ratio)
+  }) |> select(followers_gt, ratio_gt, chosen, set, everything())
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  write_csv(res, filename)
+  res
+}
+
+# Numbers for misc_numbers: the chosen rule against the hand codes, and the best rule on followers alone.
+misc_creator_rule <- function(v){
+  ch <- filter(v, chosen)
+  fo <- v |> filter(is.na(ratio_gt), set == "all") |> slice_min(errors, n = 1, with_ties = FALSE)
+  lab <- c(all = "all 600 coded creators", top500 = "the 500 creators with the most plays", tail_pps = "100 other creators drawn proportional to plays")
+  bind_rows(
+    ch |> pivot_longer(c(n, n_institution, n_hidden, missed, false, errors, error_rate), names_to = "m") |>
+      transmute(name = str_glue("creator_rule_{set}_{m}"), value,
+                description = str_glue("Creator rule (institution: > {followers_gt} followers and > {ratio_gt} per followee) against hand codes, {lab[set]}: {c(n = 'creators coded', n_institution = 'coded institution', n_hidden = 'hidden profiles (individuals by rule)', missed = 'institutions missed', false = 'individuals taken as institutions', errors = 'errors', error_rate = 'error rate')[m]}")),
+    tibble(name = c("creator_rule_min_followers", "creator_rule_min_ratio", "creator_rule_followers_only_best_cut", "creator_rule_followers_only_errors",
+                    "creator_rule_followers_only_error_rate"),
+           value = c(ch$followers_gt[1], ch$ratio_gt[1], fo$followers_gt, fo$errors, fo$error_rate),
+           description = c("Creator rule: followers above which a creator can be an institution", "Creator rule: followers per followee above which a creator is an institution",
+                           "Best rule on followers alone (fewest errors against hand codes): cut", "Best rule on followers alone: errors of 600",
+                           "Best rule on followers alone: error rate"))) |>
+    mutate(across(c(name, description), as.character))
+}
+
 # The stratum of other users' playlists (friends) split by creator, as two DOMAINS of that stratum: the sample of
 # hand codes was drawn in the whole stratum, so each domain keeps the whole draw with its inclusion probabilities,
 # and the drawn playlists outside the domain get weight 0 (as dsl_gold_in_pop() does for a subpopulation). The
