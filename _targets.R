@@ -273,7 +273,12 @@ global_targets <- list(
   tar_target(user_ids,             dplyr::select(users_base, hashed_id)),
   # Curators' work accounts (owners of playlists of Deezer editor or brand accounts) are in no sample: they keep
   # their plays in the extract, in a cell of their own (R/make_data.R). users_all = users_base with that rule.
-  tar_target(excluded_users,       find_editor_accounts(playlists_raw_all, editorial_raw_file, editor_account_types)),
+  # Plus the former curators identified by hand (no rule finds them; hashed ids on S3 only, never in the repository)
+  tar_target(former_curators_file, { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_editorial/former_curators.csv",
+                                                       temp_path("former_curators.csv")) },
+                                   format = "file", repository = "local"),
+  tar_target(excluded_users,       add_former_curators(find_editor_accounts(playlists_raw_all, editorial_raw_file, editor_account_types),
+                                                       former_curators_file)),
   tar_target(users_all,            exclude_users(users_base, excluded_users)),
   tar_target(user_cells,           dplyr::select(users_all, hashed_id, cell)),
   # ISEI: frozen snapshot (make_isei_data() needs an interactive Google login).
@@ -290,6 +295,7 @@ global_targets <- list(
                                                         "records_w3/playlists_played/creator_followers.csv",
                                                         "records_w3/playlists_editorial/deezer_editorial_playlists.csv",
                                                         "records_w3/playlists_editorial/editorial_annotated.csv",
+                                                        "records_w3/playlists_editorial/former_curators.csv",
                                                         unlist(purrr::map(gold_sets, "s3_key")))),
                                    format = "rds", repository = "local"),
   tar_target(etags_annotation_inputs, etags_of(s3_etags, annotation_input_keys), format = "rds", repository = "local"),

@@ -32,8 +32,9 @@ make_survey_data <- function(){
 # A sample is a union of cells (sample_cells()). The passes over the plays whose results are sums over users give
 # their results by cell (R/analyze_favorites.R, fr_bucket_loop()); a sample's result is the sum over its cells.
 # EXCLUDED: users who own a playlist of the editorial file under a Deezer editor or brand account (a work account
-# of the platform's curators, decided 2026-12-20; find_editor_accounts()). They stay in the stream extract, in the
-# cell excluded_cell, which belongs to no sample.
+# of the platform's curators, decided 2026-12-20; find_editor_accounts()), and the former curators of a hand-made
+# list (decided 2026-12-22; add_former_curators()). They stay in the stream extract, in the cell excluded_cell,
+# which belongs to no sample.
 group_key <- "records_w3/survey/RECORDS_hashed_user_group.parquet"
 excluded_cell <- "x"
 sample_names <- c("nonsharers", "respondents", "control")
@@ -123,6 +124,20 @@ find_editor_accounts <- function(playlists_raw, editorial_raw_file, account_type
   message(sprintf("users owning playlists of Deezer editor or brand accounts (left out of the samples): %d (%d playlists)",
                   nrow(out), sum(out$n_playlists_editorial)))
   out
+}
+
+# Former curators: panel members whose personal account was a Deezer editor's (found by hand, notes/
+# editorial_coverage_audit.md: followed by several listed editor accounts, decided 2026-12-22). No rule finds them
+# without sending panel ids to the API, so they are a hand-made list, on S3 only (one column, hashed_id): the
+# repository is public. Adds them to the output of find_editor_accounts() (n_playlists_editorial = 0), with `reason`.
+add_former_curators <- function(excluded, former_curators_file){
+  fc <- readr::read_csv(former_curators_file, col_types = readr::cols(.default = "c"))$hashed_id
+  fc <- unique(fc[!is.na(fc)])
+  add <- setdiff(fc, excluded$hashed_id)
+  message(sprintf("former curators (hand-made list): %d, %d of them not already excluded by the rule", length(fc), length(add)))
+  bind_rows(mutate(excluded, reason = "owns playlists of Deezer editor or brand accounts"),
+            tibble(hashed_id = add, n_playlists_editorial = 0L, reason = rep("former curator (hand-made list)", length(add)))) %>%
+    arrange(hashed_id)
 }
 
 # users_base (make_all_users()) without the excluded users: they keep their row (they are in the stream extract),
