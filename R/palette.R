@@ -21,6 +21,8 @@ source_colours <- c("Favourites (loved tracks)" = "#0B3550", "Own playlists" = "
 # Whose playlist: own playlists and editorial playlists as in source_colours, totals in grey (labels of
 # played_sources and of plot_editorial_vs_users())
 playlist_source_colours <- c("Own playlists" = "#1C6589", "Users" = "#1C6589", "Other users' playlists" = "#7FB2CC",
+                             "Other playlist creators" = "#7FB2CC", "Other creators: users" = "#7FB2CC",
+                             "Other creators: independent curators" = "#4F8FB0",
                              "Editorial playlists" = "#D19853", "Deezer editorial" = "#D19853",
                              "Deezer editorial (fans-weighted)" = "#EBD0AC",
                              "All played-from playlists" = "grey60", "All playlists" = "grey15")

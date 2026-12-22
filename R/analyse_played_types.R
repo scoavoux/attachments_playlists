@@ -11,13 +11,17 @@
 # (albums, radio, algorithmic mixes), played-from playlists without a usable title (not annotated), and plays by
 # other members of a member's own playlist (it is in the own stratum, whose weights are the owner's plays).
 
-played_sources <- c(own = "Own playlists", friends = "Other users' playlists", editorial = "Editorial playlists",
+# Labels (2026-12-22): the stratum "friends" is shown as "Other playlist creators" (neither the member nor Deezer),
+# of two kinds: users (friends_ind) and independent curators (friends_inst: labels, media, brands, professional
+# curators; "institution" in the code and the hand codes). The keys keep the names of the strata of the
+# validation samples and of the numbers file.
+played_sources <- c(own = "Own playlists", friends = "Other playlist creators", editorial = "Editorial playlists",
                     others = "All played-from playlists", all = "All playlists",
-                    friends_inst = "Other users' playlists: institutional creators",
-                    friends_ind = "Other users' playlists: individuals")
+                    friends_inst = "Other creators: independent curators",
+                    friends_ind = "Other creators: users")
 
-# The creator of a played-from playlist of another user: an institution (label, media, brand, professional curator
-# that is not Deezer) or an individual. Decision 2026-12-21 (notes/editorial_file_audit.md, section 7): a creator is
+# The creator of a played-from playlist of another creator: an institution (label, media, brand, professional curator
+# that is not Deezer: an "independent curator" in the paper) or an individual (a "user"). Decision 2026-12-21 (notes/editorial_file_audit.md, section 7): a creator is
 # an institution when its ACCOUNT has more than min_followers followers AND more than min_ratio followers per
 # account it follows (followees; at least 1). The ratio sets apart the "social" users, who have followers because
 # they follow many accounts. Chosen against 545 creators coded by hand: 22 errors (4.0%). A playlist's number of
@@ -266,13 +270,18 @@ summarise_played_type_shares <- function(played_playlists, production_input_file
 
 # Share of plays by type (DSL estimate, 95% interval): one column per source, categories grouped by family. The
 # aggregate ("All playlists") is the first column, set apart, and is repeated as a vertical mark in the columns of
-# the three sources. Column headers give the share of the typed plays that each source holds (coverage).
-plot_played_type_shares <- function(played_type_shares, filename = out_path("played_types_shares.png")){
+# the sources. Column headers give the share of the typed plays that each source holds (coverage).
+# The other playlist creators are shown by kind, users and independent curators, when the shares have them
+# (split = TRUE and creator_types given to summarise_played_type_shares()); else as one column.
+plot_played_type_shares <- function(played_type_shares, split = TRUE, filename = out_path("played_types_shares.png")){
   set_ggplot_options()
-  src <- c("own", "friends", "editorial")
+  split <- split && all(c("friends_ind", "friends_inst") %in% played_type_shares$source)
+  src <- if(split) c("own", "friends_ind", "friends_inst", "editorial") else c("own", "friends", "editorial")
   w <- attr(played_type_shares, "coverage") |> filter(source %in% src) |> mutate(p = plays_typed / sum(plays_typed))
+  # under 1%: one decimal (the other creators hold about 1% of the plays each)
+  pct <- ifelse(w$p < .01, scales::percent(w$p, accuracy = .1), scales::percent(w$p, accuracy = 1))
   hdr <- c(all = unname(played_sources[["all"]]),
-           setNames(sprintf("%s\n%s of plays", played_sources[w$source], scales::percent(w$p, accuracy = 1)), w$source))
+           setNames(sprintf("%s\n%s of plays", sub(": ", ":\n", played_sources[w$source]), pct), w$source))
   d <- played_type_shares |> filter(outcome %in% type_order, source %in% c("all", src)) |>
     mutate(family = factor(family_short[family], levels = c("Music", "User", "Context"),
                            labels = c("Music-centered", "User-centered", "Context-centered")),
@@ -289,13 +298,14 @@ plot_played_type_shares <- function(played_type_shares, filename = out_path("pla
     scale_x_continuous(labels = scales::percent, breaks = c(0, .2, .4)) +
     scale_fill_manual(values = family_colours) +
     labs(x = "Share of plays from playlists (DSL-corrected, 95% interval)", y = NULL,
-         caption = "Plays from typed playlists, favourites excluded. A play can count for several types;\nan estimate can fall below 0 for a rare type. Vertical mark: share over all playlists (first column).") +
+         caption = paste0("Plays from typed playlists, favourites excluded. A play can count for several types;\nan estimate can fall below 0 for a rare type. Vertical mark: share over all playlists (first column).",
+                          if(split) "\nOther creators: neither the listener nor Deezer. Independent curators: accounts with more than 25 followers and more than 5 followers per account followed." else "")) +
     theme(legend.position = "none", strip.placement = "outside",
           strip.text.y.left = element_text(angle = 90), strip.text.x = element_text(face = "bold", vjust = 0),
-          panel.spacing.x = unit(c(2.2, .8, .8), "lines"), panel.grid.major.y = element_blank(),
+          panel.spacing.x = unit(c(2.2, rep(.8, length(src) - 1)), "lines"), panel.grid.major.y = element_blank(),
           plot.caption = element_text(hjust = 0, size = 9))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
-  ggsave(filename, gg, width = 10, height = 6)
+  ggsave(filename, gg, width = if(split) 12 else 10, height = 6)
   filename
 }
 
