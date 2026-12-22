@@ -11,10 +11,10 @@ s3 <- initialize_s3(); dir.create("data/temp", recursive = TRUE, showWarnings = 
 k <- "records_w3/playlists_editorial/deezer_editorial_playlists.csv"
 k_old <- "records_w3/playlists_editorial/deezer_editorial_playlists_2026-11.csv"
 f <- fetch_s3_file(k, "data/temp/deezer_editorial_playlists.csv")
-if(!s3_exists(k_old)) { s3$put_object(Bucket = "scoavoux", Key = k_old, Body = f); message("Copy kept: ", k_old) }
+if(!s3_exists(k_old)) { invisible(s3$put_object(Bucket = "scoavoux", Key = k_old, Body = f)); message("Copy kept: ", k_old) }
 if(system2("python3", c("scripts/add_editorial_accounts.py", f)) != 0) stop("add_editorial_accounts.py failed: nothing uploaded")
-s3$put_object(Bucket = "scoavoux", Key = k, Body = f); message("Uploaded ", k)
+invisible(s3$put_object(Bucket = "scoavoux", Key = k, Body = f)); message("Uploaded ", k)
 fc <- "data/temp/former_curators.csv"
 readr::write_csv(data.frame(hashed_id = ids), fc)
-s3$put_object(Bucket = "scoavoux", Key = "records_w3/playlists_editorial/former_curators.csv", Body = fc)
+invisible(s3$put_object(Bucket = "scoavoux", Key = "records_w3/playlists_editorial/former_curators.csv", Body = fc))
 message("Uploaded records_w3/playlists_editorial/former_curators.csv (", length(ids), " ids)")
