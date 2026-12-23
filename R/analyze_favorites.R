@@ -337,35 +337,47 @@ fr_query <- function(dir, sql, users = NULL){
   tibble::as_tibble(DBI::dbGetQuery(con, sql))
 }
 
+# Like at first sight counts likes clicked while the song plays (2026-12-23, same rule as the hazard of
+# analyse_like_dynamics.R):
+#  - a song liked before its first listened play (first click on a non-listened play, rank 1: pre_play) is out of
+#    the like-at-first-sight rows altogether, denominators included: it was liked before the plays we follow;
+#  - the rank of the like (share at play 1, by play 5, median rank, the rank figure) is that of likes clicked on a
+#    listened play; a later click on a non-listened play (later_nl) is a liked song, without a play rank.
+fr_pre_play_sql  <- "coalesce(click_on_nonlistened AND nlisten_at_clicked_love = 1, FALSE)"
+fr_rank_like_sql <- "(nlisten_at_clicked_love IS NOT NULL AND NOT coalesce(click_on_nonlistened, FALSE))"
+
 # Key like-at-first-sight numbers, computed in DuckDB from the parquet files
-# (one per logic), overall and by context of first play.
+# (one per logic), overall and by context of first play. pre_play songs out; ranks of likes clicked on a listened
+# play only (see fr_rank_like_sql).
 summarise_like_at_first_sight <- function(files, filename = out_path("like_at_first_sight_summary.csv"), users = NULL){
   one <- function(dir, logic){
     q <- function(where, label){
+      rk <- fr_rank_like_sql
       fr_query(dir, users = users, sql = sprintf("
         SELECT '%s' AS logic, '%s' AS subset,
           count(*) AS n_user_songs,
           count(nlisten_at_clicked_love) AS n_liked,
+          count(*) FILTER (WHERE %4$s) AS n_liked_in_play,
           avg(CASE WHEN nlisten_at_clicked_love IS NOT NULL THEN 1.0 ELSE 0 END) AS share_songs_liked,
-          avg(CASE WHEN nlisten_at_clicked_love = 1 THEN 1.0 WHEN nlisten_at_clicked_love > 1 THEN 0 END) AS share_likes_at_play1,
-          avg(CASE WHEN nlisten_at_clicked_love <= 5 THEN 1.0 WHEN nlisten_at_clicked_love > 5 THEN 0 END) AS share_likes_by_play5,
-          median(nlisten_at_clicked_love) AS median_play_rank_at_like,
+          avg(CASE WHEN nlisten_at_clicked_love = 1 THEN 1.0 ELSE 0 END) FILTER (WHERE %4$s) AS share_likes_at_play1,
+          avg(CASE WHEN nlisten_at_clicked_love <= 5 THEN 1.0 ELSE 0 END) FILTER (WHERE %4$s) AS share_likes_by_play5,
+          median(nlisten_at_clicked_love) FILTER (WHERE %4$s) AS median_play_rank_at_like,
           median(nlisten_after_clicked_love) AS median_replays_after_like,
           avg(nlisten_after_clicked_love) AS mean_replays_after_like,
           median(nlisten_after_discovery) FILTER (WHERE nlisten_at_clicked_love IS NOT NULL) AS median_plays_liked,
           median(nlisten_after_discovery) FILTER (WHERE nlisten_at_clicked_love IS NULL) AS median_plays_never_liked,
           avg(nlisten_after_discovery) FILTER (WHERE nlisten_at_clicked_love IS NOT NULL) AS mean_plays_liked,
           avg(nlisten_after_discovery) FILTER (WHERE nlisten_at_clicked_love IS NULL) AS mean_plays_never_liked,
-          median(nlisten_after_discovery) FILTER (WHERE nlisten_at_clicked_love = 1) AS median_plays_liked_at_play1,
-          median(nlisten_after_clicked_love) FILTER (WHERE nlisten_at_clicked_love = 1) AS median_replays_after_like_at_play1
-        FROM fr %s", logic, label, where))
+          median(nlisten_after_discovery) FILTER (WHERE %4$s AND nlisten_at_clicked_love = 1) AS median_plays_liked_at_play1,
+          median(nlisten_after_clicked_love) FILTER (WHERE %4$s AND nlisten_at_clicked_love = 1) AS median_replays_after_like_at_play1
+        FROM fr WHERE NOT %5$s AND (%3$s)", logic, label, where, rk, fr_pre_play_sql))
     }
     bind_rows(
-      q("", "all songs"),
-      q("WHERE context_at_discovery IN ('organic', 'edito', 'reco_algo')", "3 contexts (as in figures)"),
-      q("WHERE context_at_discovery = 'organic'", "first play: organic"),
-      q("WHERE context_at_discovery = 'edito'", "first play: editorial"),
-      q("WHERE context_at_discovery = 'reco_algo'", "first play: algorithmic")
+      q("TRUE", "all songs"),
+      q("context_at_discovery IN ('organic', 'edito', 'reco_algo')", "3 contexts (as in figures)"),
+      q("context_at_discovery = 'organic'", "first play: organic"),
+      q("context_at_discovery = 'edito'", "first play: editorial"),
+      q("context_at_discovery = 'reco_algo'", "first play: algorithmic")
     )
   }
   res <- purrr::imap(files, one) %>% bind_rows()
@@ -387,10 +399,10 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
   d <- fr_query(favorites_replayed_file, users = users, sql = sprintf("
     SELECT context_at_discovery, least(nlisten_at_clicked_love, 500) AS nlisten_at_clicked_love, count(*) AS n
     FROM fr
-    WHERE nlisten_at_clicked_love IS NOT NULL 
+    WHERE %3$s
       AND context_at_discovery IN ('edito', 'organic', 'reco_algo')
-      AND ts_first_play <= %.0f AND ts_clicked_love <= ts_first_play + %.0f
-    GROUP BY ALL", as.numeric(window_end) - H, H)) %>% 
+      AND ts_first_play <= %1$.0f AND ts_clicked_love <= ts_first_play + %2$.0f
+    GROUP BY ALL", as.numeric(window_end) - H, H, fr_rank_like_sql)) %>% 
     mutate(n = as.numeric(n), nlisten_at_clicked_love = as.integer(nlisten_at_clicked_love),
            context_at_discovery2 = recode_device(context_at_discovery))
   if(.what == "raw"){
@@ -564,16 +576,19 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
            RE = str_glue("nlisten_{h}m_after_clicked_love"), P = str_glue("nlisten_{h}m_after_discovery"),
            ltfs = TRUE, h = as.numeric(h))
   }
+  # pre_play songs out of every row; ranks of likes clicked on a listened play (fr_rank_like_sql)
   one <- function(x, variant, subset_label, subset_where){
     L <- sprintf("coalesce((%s), false)", x$L)
+    K <- sprintf("(%s AND %s)", L, fr_rank_like_sql)
     r <- fr_query(dir, users = users, sql = str_glue("
       SELECT
         count(*) FILTER (WHERE {x$S}) AS n_user_songs,
         count(*) FILTER (WHERE {x$S} AND {L}) AS n_liked,
+        count(*) FILTER (WHERE {x$S} AND {K}) AS n_liked_in_play,
         avg(CASE WHEN {L} THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S}) AS share_songs_liked,
-        avg(CASE WHEN nlisten_at_clicked_love = 1 THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S} AND {L}) AS share_likes_at_play1,
-        avg(CASE WHEN nlisten_at_clicked_love <= 5 THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S} AND {L}) AS share_likes_by_play5,
-        median(nlisten_at_clicked_love) FILTER (WHERE {x$S} AND {L}) AS median_play_rank_at_like,
+        avg(CASE WHEN nlisten_at_clicked_love = 1 THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S} AND {K}) AS share_likes_at_play1,
+        avg(CASE WHEN nlisten_at_clicked_love <= 5 THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S} AND {K}) AS share_likes_by_play5,
+        median(nlisten_at_clicked_love) FILTER (WHERE {x$S} AND {K}) AS median_play_rank_at_like,
         count(*) FILTER (WHERE {x$R}) AS n_likes_replays,
         median({x$RE}) FILTER (WHERE {x$R}) AS median_replays_after_like,
         avg({x$RE}) FILTER (WHERE {x$R}) AS mean_replays_after_like,
@@ -581,10 +596,10 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
         median({x$P}) FILTER (WHERE {x$S} AND NOT {L}) AS median_plays_not_liked,
         avg({x$P}) FILTER (WHERE {x$S} AND {L}) AS mean_plays_liked,
         avg({x$P}) FILTER (WHERE {x$S} AND NOT {L}) AS mean_plays_not_liked
-      FROM fr WHERE {subset_where}")) %>% 
+      FROM fr WHERE NOT {fr_pre_play_sql} AND ({subset_where})")) %>% 
       mutate(across(everything(), as.numeric))
     if(!x$ltfs){
-      r <- mutate(r, across(c(n_user_songs, n_liked, share_songs_liked, share_likes_at_play1, share_likes_by_play5,
+      r <- mutate(r, across(c(n_user_songs, n_liked, n_liked_in_play, share_songs_liked, share_likes_at_play1, share_likes_by_play5,
                               median_play_rank_at_like, median_plays_liked, median_plays_not_liked,
                               mean_plays_liked, mean_plays_not_liked), ~NA_real_))
     }
