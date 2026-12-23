@@ -644,6 +644,8 @@ sample_targets <- tar_map(
   st(type_shares_dsl,      dsl_playlist_shares(playlists, dsl_gold, sheets = dsl_sheets_by_sample[[sample]]$own), repository = "local"),
   st(types_table,          make_playlist_types_table(desc_stats, type_shares_dsl), repository = "local"),
   st(type_prevalence,      summarise_type_prevalence(playlists), format = "rds", repository = "local"),
+  st(type_cooccurrence,    summarise_type_cooccurrence(playlists), repository = "local"),
+  st(gg_type_cooccurrence, plot_type_cooccurrence(type_cooccurrence), repository = "local", format = "file"),
   st(type_prevalence_sim,  simulate_type_prevalence(playlists, dsl_gold, type_prevalence, sheets = dsl_sheets_by_sample[[sample]]$own),
                            format = "rds", repository = "local"),
   st(gg_type_prevalence,   plot_type_prevalence(type_prevalence_sim), repository = "local", format = "file"),

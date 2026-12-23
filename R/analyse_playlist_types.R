@@ -82,6 +82,87 @@ summarise_type_prevalence <- function(playlists, filename = out_path("playlist_t
   res
 }
 
+# 2c. Co-occurrence of the nine types across a user's playlists (2026-12-23, notes/refactor_plan_2026-12-23.md).
+# For each ordered pair (A, B), among users with >= 1 annotated personal playlist of type A: the share who also
+# have one of type B (p_b_given_a). Read raw, it mostly shows prevalence and the number of playlists (a user with 40
+# playlists has nearly every type), so it is set against a null: the users' playlists dealt out again at random
+# among the users of the stratum, each user keeping their number of playlists and each playlist its labels (B draws).
+# ratio_to_null > 1: users who make A make B more than their number of playlists predicts. lift and phi:
+# symmetric, prevalence-adjusted, no control for counts. p_b_given_a_playlist: within one playlist (share of A
+# playlists also labelled B), a label mix rather than a repertoire. Strata of the number of annotated playlists
+# (all; 2-4; 5-9; 10+), the null drawn within each. Classifier error is not in it (see type_prevalence_sim).
+# Writes output/<sample>/rq2_types_users_cooccurrence.csv.
+summarise_type_cooccurrence <- function(playlists, B = 200, seed = 20261223,
+                                        filename = out_path("rq2_types_users_cooccurrence.csv")){
+  long <- personal_types_long(playlists) %>% distinct(hashed_id, pid, category, .keep_all = TRUE) %>%
+    filter(category %in% type_order)
+  pl <- long %>% distinct(hashed_id, pid)
+  X <- matrix(FALSE, nrow(pl), length(type_order), dimnames = list(NULL, type_order))   # playlist x type
+  pos <- long %>% filter(value == 1) %>% mutate(i = match(paste(hashed_id, pid), paste(pl$hashed_id, pl$pid)),
+                                                j = match(category, type_order))
+  X[cbind(pos$i, pos$j)] <- TRUE
+  owner <- match(pl$hashed_id, unique(pl$hashed_id))
+  n_pl <- tabulate(owner)
+  stratum_of <- cut(n_pl, c(0, 1, 4, 9, Inf), labels = c("1", "2-4", "5-9", "10+"))
+  has <- function(own, rows) rowsum(X[rows, , drop = FALSE] * 1, own, reorder = FALSE) > 0   # user x type
+  cond <- function(H){ n_a <- colSums(H); n_ab <- crossprod(H * 1); sweep(n_ab, 1, n_a, "/") }  # [a, b] = P(b | a)
+  within <- { n_a <- colSums(X); sweep(crossprod(X * 1), 1, n_a, "/") }
+  set.seed(seed)
+  one <- function(label, users){
+    rows <- which(owner %in% users)
+    own <- owner[rows]
+    H <- has(own, rows)
+    N <- nrow(H); n_a <- colSums(H); n_ab <- crossprod(H * 1)
+    obs <- sweep(n_ab, 1, n_a, "/")
+    sims <- replicate(B, cond(has(sample(own), rows)), simplify = "array")
+    pa <- n_a / N
+    lift <- n_ab * N / outer(n_a, n_a)
+    phi <- (n_ab / N - outer(pa, pa)) / sqrt(outer(pa * (1 - pa), pa * (1 - pa)))
+    g <- expand.grid(a = seq_along(type_order), b = seq_along(type_order))
+    ix <- cbind(g$a, g$b)
+    tibble(stratum = label, type_a = type_order[g$a], type_b = type_order[g$b], n_users = N,
+           n_a = n_a[g$a], n_b = n_a[g$b], n_ab = n_ab[ix], p_b_given_a = obs[ix],
+           null_mean = apply(sims, c(1, 2), mean, na.rm = TRUE)[ix],
+           null_lo = apply(sims, c(1, 2), quantile, .025, na.rm = TRUE)[ix],
+           null_hi = apply(sims, c(1, 2), quantile, .975, na.rm = TRUE)[ix],
+           lift = lift[ix], phi = phi[ix], p_b_given_a_playlist = within[ix])
+  }
+  u <- seq_along(n_pl)
+  res <- bind_rows(one("all", u), purrr::map(c("2-4", "5-9", "10+"), ~ one(.x, u[stratum_of == .x]))) %>%
+    mutate(ratio_to_null = p_b_given_a / null_mean,
+           across(c(p_b_given_a, null_mean, null_lo, null_hi, ratio_to_null, lift, phi, p_b_given_a_playlist),
+                  ~ ifelse(type_a == type_b | !is.finite(.x), NA_real_, .x)),
+           family_a = family_short[as.character(recode_playlists(type_a, .what = "large_cat"))],
+           family_b = family_short[as.character(recode_playlists(type_b, .what = "large_cat"))]) %>%
+    relocate(family_a, family_b, .after = type_b)
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  write_csv(res, filename)
+  res
+}
+
+# Heatmap of summarise_type_cooccurrence(), all users: colour = log2 of the ratio to the null, text = raw share.
+# Rows = type A (users who have it), columns = type B. Writes output/<sample>/rq2_types_users_cooccurrence.png.
+plot_type_cooccurrence <- function(type_cooccurrence, stratum = "all",
+                                   filename = out_path("rq2_types_users_cooccurrence.png")){
+  set_ggplot_options()
+  d <- type_cooccurrence %>% filter(.data$stratum == !!stratum) %>%
+    mutate(type_a = factor(str_to_sentence(type_a), levels = rev(str_to_sentence(type_order))),
+           type_b = factor(str_to_sentence(type_b), levels = str_to_sentence(type_order)),
+           l2 = pmax(pmin(log2(ratio_to_null), 1), -1))
+  gg <- ggplot(d, aes(type_b, type_a, fill = l2)) +
+    geom_tile(colour = "white") +
+    geom_text(aes(label = ifelse(is.na(p_b_given_a), "", scales::percent(p_b_given_a, accuracy = 1))), size = 3.2) +
+    scale_fill_gradient2(low = "#5B9BBD", mid = "grey97", high = "#B76271", midpoint = 0, na.value = "grey85",
+                         limits = c(-1, 1), labels = function(x) paste0("\u00d7", signif(2^x, 2)),
+                         name = "Against the\nnull (same\nnumber of\nplaylists)") +
+    labs(x = "...who also have a playlist of type B", y = "Users with a playlist of type A...",
+         caption = "Text: share of users with A who also have B.\nColour: that share over its value when the playlists are dealt out at random among users (each keeps their number of playlists).") +
+    theme(panel.grid = element_blank(), plot.caption = element_text(hjust = 0))
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  ggsave(filename, gg, width = 9, height = 7, bg = "white")
+  filename
+}
+
 # 2b. Sensitivity of the share of users with >= 1 playlist of each type to annotation errors (decision 2026-12-16:
 # this user-level figure is kept as such; DSL cannot correct it, since one error among a user's playlists flips it).
 # From the hand-coded own playlists (personal_ctl, simple random sample) matched to their production labels, for
