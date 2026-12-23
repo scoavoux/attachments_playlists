@@ -317,7 +317,8 @@ global_targets <- list(
                                                       temp_path("creator_coding.csv")) },
                                     format = "file", repository = "local"),
   tar_target(creator_rule_validation, validate_creator_rule(creator_coding_file, creator_followers_file,
-                                                            creator_min_followers, creator_min_ratio)),
+                                                            creator_min_followers, creator_min_ratio),
+             repository = "local"),
   tar_target(playlists_raw_all,    make_playlist_data(users = user_ids, automatic_favourites_file)),
   # GPT-5.1 labels (legacy): listing (with ETags) re-run every time; used by the classifier diagnostics only.
   tar_target(playlists_annotation_data_files, list_playlists_annotation_data_files(),
