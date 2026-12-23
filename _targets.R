@@ -710,6 +710,8 @@ sample_targets <- tar_map(
   # Archiving regimes (R/analyse_regimes.R), EXPLORATORY ------
   st(user_play_profiles,   subset_user_play_profiles(user_play_profiles_all, users, cells), format = "rds"),
   st(context_family_plays, summarise_context_family_plays(user_play_profiles), repository = "local"),
+  st(gg_plays_by_source,   plot_plays_by_source(context_family_plays), repository = "local", format = "file"),
+  st(flow_numbers,         misc_flow(context_family_plays), repository = "local"),
   st(user_regimes,         make_user_regimes(user_play_profiles, playlists_raw, regime_params), format = "rds"),
   st(regimes_clusters,     cluster_regimes(user_regimes, ks = regime_params$k), format = "rds"),
   st(regimes_summary,      summarise_regimes(user_regimes, regimes_clusters, users_playlists, regime_params),
@@ -784,7 +786,7 @@ sample_targets <- tar_map(
                              editorial_shares = editorial_shares, editorial_accounts = editorial_accounts,
                              editorial_misc = editorial_misc, genre_div = genre_div, playlists_socdem = NULL,
                              like_dynamics_numbers = like_dynamics_numbers, liked_listening_numbers = liked_listening_numbers,
-                             regimes_numbers = regimes_numbers, like_routes_numbers = like_routes_numbers,
+                             regimes_numbers = regimes_numbers, flow_numbers = flow_numbers, like_routes_numbers = like_routes_numbers,
                              playlist_types_numbers = playlist_types_numbers, sample_numbers = sample_numbers,
                              headline_numbers = misc_headline(headline_by_group),
                              double_coding_numbers = misc_double_coding(annotation_double_coding_agreement),

@@ -35,7 +35,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
                               annotation_validation_scores, annotation_intercoder,
                               groundtruth_summary, editorial_shares, editorial_accounts, editorial_misc,
                               genre_div, playlists_socdem,
-                              like_dynamics_numbers = NULL, regimes_numbers = NULL,
+                              like_dynamics_numbers = NULL, regimes_numbers = NULL, flow_numbers = NULL,
                               sorting_numbers = NULL, playlist_types_numbers = NULL,
                               liked_listening_numbers = NULL, sample_numbers = NULL,
                               like_routes_numbers = NULL, headline_numbers = NULL, double_coding_numbers = NULL,
@@ -236,6 +236,8 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
   # Share of listening going to liked songs (R/analyse_like_dynamics.R, D)
   if(!is.null(liked_listening_numbers))
     add(liked_listening_numbers, "liked_listening_numbers (liked_listening_share)")
+  # Where the plays come from (R/analyse_regimes.R, context_family_plays)
+  if(!is.null(flow_numbers)) add(flow_numbers, "flow_numbers (context_family_plays)")
   # Archiving regimes, EXPLORATORY (R/analyse_regimes.R)
   if(!is.null(regimes_numbers))
     add(regimes_numbers, "regimes_numbers (user_regimes, regimes_summary, unlikes; EXPLORATORY)")

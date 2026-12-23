@@ -294,6 +294,54 @@ summarise_context_family_plays <- function(profiles, filename = out_path("contex
   res
 }
 
+# Where the plays come from (RQ1), from summarise_context_family_plays(): share of all the sample's plays by source,
+# sources grouped by family (archive, catalogue, delegated, other), pooled over users (every play counts once). A
+# source split over two families (search, other) is shown once per family. Writes
+# output/<sample>/rq1_flow_shares_by_source.png.
+flow_family_labels <- c(archive = "Archive", catalogue = "Catalogue (self-directed)",
+                        delegated = "Delegated (algorithmic + editorial)", other = "Other / unknown")
+plot_plays_by_source <- function(context_family_plays, filename = out_path("rq1_flow_shares_by_source.png")){
+  set_ggplot_options()
+  fam <- context_family_plays %>% filter(table == "overall", family %in% names(flow_family_labels)) %>%
+    mutate(family = factor(family, levels = names(flow_family_labels))) %>% arrange(family) %>%
+    transmute(family = as.character(family),
+              family_lab = str_glue("{flow_family_labels[family]}\n{scales::percent(share_of_all_plays, accuracy = 1)}"))
+  d <- context_family_plays %>% filter(table == "by_source") %>%
+    group_by(family, source) %>% summarize(share = sum(share_of_all_plays), .groups = "drop") %>%
+    inner_join(fam, by = "family") %>%
+    mutate(family_lab = factor(family_lab, levels = fam$family_lab),
+           source_lab = coalesce(unname(stream_source_labels[source]), source)) %>%
+    filter(share >= .0005) %>%   # a source with almost no play in a family (search counted as other) is left out
+    arrange(family_lab, share) %>% mutate(row = factor(paste(family, source), levels = unique(paste(family, source))))
+  lab <- setNames(d$source_lab, as.character(d$row))
+  gg <- ggplot(d, aes(share, row, fill = source_lab)) +
+    geom_col(width = .75, show.legend = FALSE) +
+    geom_text(aes(label = scales::percent(share, accuracy = .1)), hjust = -.1, size = 3.3) +
+    scale_y_discrete(labels = lab) +
+    scale_x_continuous(labels = scales::percent, expand = expansion(mult = c(0, .15))) +
+    scale_fill_manual(values = source_colours, na.value = "grey70") +
+    facet_grid(family_lab ~ ., scales = "free_y", space = "free_y", switch = "y") +
+    labs(x = "Share of all plays (pooled over users)", y = NULL) +
+    theme(strip.placement = "outside", strip.text.y.left = element_text(angle = 0, hjust = 1))
+  dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
+  ggsave(filename, gg, width = 9, height = 4.5, bg = "white")
+  filename
+}
+
+# Numbers of the flow for misc_numbers: pooled shares of all plays by family and by source within family.
+misc_flow <- function(context_family_plays){
+  bind_rows(
+    context_family_plays %>% filter(table == "overall") %>%
+      transmute(name = str_glue("flow_share_plays_{family}"), value = share_of_all_plays,
+                description = str_glue("Share of all plays (pooled over users) of family {family}")),
+    context_family_plays %>% filter(table == "by_source") %>%
+      group_by(family, source) %>% summarize(value = sum(share_of_all_plays), .groups = "drop") %>%
+      transmute(name = str_glue("flow_share_plays_{family}_{source}"), value,
+                description = str_glue("Share of all plays (pooled over users) from source {source}, family {family}")),
+    tibble(name = "flow_n_plays", value = sum(context_family_plays$n_plays[context_family_plays$table == "overall"]),
+           description = "Number of plays of the sample (all families)"))
+}
+
 # Features per user x period ------
 compute_regime_features <- function(profiles, playlists_raw, params){
   add_all <- function(d, keys, vals) bind_rows(
@@ -540,7 +588,8 @@ regimes_shares_users <- function(user_regimes, params){
   filter(user_regimes, period == "all", n_plays >= params$min_plays, n_known > 0)
 }
 
-# Histograms of the shares. Writes output/regimes_shares_hist.png.
+# Histograms of the shares, by user (no regime threshold: the figure describes the flow). Writes
+# output/regimes_shares_hist.png.
 plot_regimes_shares <- function(user_regimes, params, filename = out_path("regimes_shares_hist.png")){
   set_ggplot_options()
   lab <- c(share_archive = "Archive\n(favourites + own playlists)", share_catalogue = "Catalogue\n(self-directed)",
@@ -550,10 +599,9 @@ plot_regimes_shares <- function(user_regimes, params, filename = out_path("regim
     mutate(share = factor(lab[share], levels = lab))
   gg <- ggplot(h, aes(value)) +
     geom_histogram(binwidth = .02, boundary = 0) +
-    { if(!is.na(params$t_main)) geom_vline(xintercept = params$t_main, linetype = 2) } +
     facet_wrap(~share, nrow = 1) +
     labs(x = "Share of plays (among plays of known family)", y = "Users",
-         caption = str_glue("Users with >= {params$min_plays} plays, whole window. Dashed line: main threshold t = {params$t_main}."))
+         caption = str_glue("Users with >= {params$min_plays} plays, whole window."))
   ggsave(filename, gg, width = 11, height = 4)
   filename
 }
