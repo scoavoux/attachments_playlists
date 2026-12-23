@@ -528,7 +528,7 @@ srs_cluster_var <- function(u, cluster, k, N){
 dsl_sharing_difference <- function(playlists, dsl_gold, user_groups, played_playlists, production_input_file,
                                    production_labels, round3_frame_file = character(0),
                                    sheets = dsl_sheets_by_sample$respondents, level = 0.95,
-                                   filename = out_path("sharing_types_dsl.csv")){
+                                   filename = out_path("meth_sample_person_by_sharing_handcoded.csv")){
   q <- qnorm(1 - (1 - level) / 2)
   g <- sharing_user_groups(user_groups) %>% select(hashed_id, sharing)
   an_cols <- paste0("an_", type_order)
@@ -650,7 +650,7 @@ dsl_sharing_difference <- function(playlists, dsl_gold, user_groups, played_play
 # sharing group (owner's declared users), on the respondents' own playlists that are in one of the sample's own
 # validation sheets (`sheets`: dsl_sheets_by_sample[[sample]]$own and $own_plays). Counts only; contested hand codes
 # (NA) are counted apart.
-count_sharing_confusion <- function(playlists, dsl_gold, user_groups, sheets, filename = out_path("sharing_confusion.csv")){
+count_sharing_confusion <- function(playlists, dsl_gold, user_groups, sheets, filename = out_path("meth_sample_person_classifier_confusion.csv")){
   g <- sharing_user_groups(user_groups) %>% select(hashed_id, sharing)
   lab <- personal_types_long(playlists) %>% inner_join(g, by = "hashed_id") %>%
     distinct(pid, category, .keep_all = TRUE) %>% select(pid, category, pred = value, sharing)
@@ -676,14 +676,14 @@ count_sharing_confusion <- function(playlists, dsl_gold, user_groups, sheets, fi
 # target type_prevalence_sim is not changed. A group without hand-coded playlist gives no row (message); with none at
 # all, an empty table.
 simulate_type_prevalence_by_group <- function(playlists, dsl_gold, user_groups, sheets = "personal", B = 200,
-                                              seed = 20261216, filename = out_path("sharing_type_prevalence_sim.csv")){
+                                              seed = 20261216, filename = out_path("sens_meth_sample_person_classifier_error.csv")){
   g <- sharing_user_groups(user_groups)
   res <- purrr::map(c(single_user = "single_user", several_users = "several_users"), function(s){
     p <- playlists %>% filter(hashed_id %in% g$hashed_id[g$sharing == s])
     if(!nrow(personal_types_long(p))) { message("type prevalence simulation, ", s, ": no labelled playlist"); return(NULL) }
-    tp <- summarise_type_prevalence(p, filename = out_path(paste0("sharing_type_prevalence_", s, ".csv")))
+    tp <- summarise_type_prevalence(p, filename = out_path(paste0("chk_sample_person_prevalence_", s, ".csv")))
     tryCatch(simulate_type_prevalence(p, dsl_gold, tp, B = B, seed = seed, sheets = sheets,
-                                      filename = out_path(paste0("sharing_type_prevalence_sim_", s, ".csv"))),
+                                      filename = out_path(paste0("chk_sample_person_prevalence_sim_", s, ".csv"))),
              error = function(e) { message("type prevalence simulation, ", s, ": ", conditionMessage(e)); NULL })
   }) |> purrr::compact()
   by_type <- if(length(res)) purrr::imap_dfr(res, ~ .x$by_type |> mutate(group = .y, n_gold = .x$n_gold)) |> relocate(group) else
@@ -772,7 +772,7 @@ sharing_liked_by_group <- function(con, playlists, g, ids, playlist_membership_f
 # DuckDB with duck_connect()'s settings (the server's from the environment).
 summarise_sharing_content <- function(playlists, user_groups, playlist_membership_file, favorites, like_clicks_file = NULL,
                                       genre_counts_dir = NULL, genre_min_tracks = 10L, B = 500, seed = 20261221,
-                                      filename = out_path("sharing_content.csv")){
+                                      filename = out_path("meth_sample_person_content.csv")){
   g <- sharing_user_groups(user_groups)
   lev <- levels(droplevels(g$users_f))
   ids <- c(setNames(lapply(lev, function(l) g$hashed_id[g$users_f == l]), sharing_level_name(lev)),
@@ -860,10 +860,10 @@ summarise_sharing_content <- function(playlists, user_groups, playlist_membershi
 # Shares on fewer than min_cell users (makers for the shares of makers and of playlists, and `person` per maker) are
 # not shown (NA), in both tables: statistical stability, counts kept.
 # numbers: the headline rows in misc_numbers form (name, value, description), written to
-# sharing_control_numbers.csv next to the tables: the figures to quote from T5.
+# num_sharing_control.csv next to the tables: the figures to quote from T5.
 summarise_sharing_control_strata <- function(playlists_control, playlists_respondents, users_all, user_groups_respondents,
                                              bins = c(0, 1, 5, 10, 20, 50, Inf), min_cell = 20,
-                                             filename = out_path("sharing_control_strata.csv")){
+                                             filename = out_path("meth_sample_person_control_strata.csv")){
   per_user <- function(playlists, ids){
     personal_types_long(playlists) %>% filter(category == "person", hashed_id %in% ids) %>%
       distinct(hashed_id, pid, .keep_all = TRUE) %>%
@@ -919,7 +919,7 @@ summarise_sharing_control_strata <- function(playlists_control, playlists_respon
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   write_csv(strata, filename)
   write_csv(ov, sub("\\.csv$", "_overlap.csv", filename))
-  write_csv(numbers, file.path(dirname(filename), "sharing_control_numbers.csv"))
+  write_csv(numbers, file.path(dirname(filename), "num_sharing_control.csv"))
   list(strata = strata, overlap = ov, numbers = numbers, min_cell = min_cell)
 }
 

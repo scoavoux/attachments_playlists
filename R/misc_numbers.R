@@ -69,7 +69,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
     pivot_longer(-c(logic, subset, sub), names_to = "metric")
   add(transmute(ls, name = str_glue("ltfs_{logic}_{sub}_{metric}"), value,
                 description = str_glue("{metric}; {subset}; left-censoring logic {logic}; no right-censoring correction")),
-      "ltfs_summary (output/like_at_first_sight_summary.csv)")
+      "ltfs_summary (output/chk_like_rank_uncensored.csv)")
 
   # Right-censoring variants; "ltfs_main_*" = the variant flagged main
   lc <- ltfs_censoring %>%
@@ -79,7 +79,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
     filter(!is.na(value))
   add(transmute(lc, name = str_glue("ltfs_cens_{variant}_{sub}_{metric}"), value,
                 description = str_glue("{metric}; {subset}; right-censoring variant {variant}; left-censoring fixed")),
-      "ltfs_censoring (output/like_at_first_sight_censoring.csv)")
+      "ltfs_censoring (output/sens_rq1_like_rank_censoring.csv)")
   add(transmute(filter(lc, main), name = str_glue("ltfs_main_{sub}_{metric}"), value,
                 description = str_glue("MAIN ESTIMATE ({variant}): {metric}; {subset}")),
       "ltfs_censoring (main variant)")
@@ -154,7 +154,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
         transmute(name = str_glue("annotation_{slug}_{cat}_{metric}"), value,
                   description = str_glue("Annotation strategy {label} ({id}), search set (tuning), ",
                                          "{category}: {m_lab[metric]}")),
-      "annotation_strategy_scores (output/annotation_strategies.csv)")
+      "annotation_strategy_scores (output/meth_annot_strategies_search.csv)")
   add(asc %>% filter(cat == "mean") %>%
         transmute(name = str_glue("annotation_{slug}_n_titles"), value = n_titles,
                   description = str_glue("Annotation strategy {id}: titles scored (search set, predicted by every strategy)")),
@@ -215,7 +215,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
         filter(!is.na(value)) %>%
         transmute(name = str_glue("{gpre(genre_def)}_{slugify(subset)}_{slugify(category)}_{metric}"), value,
                   description = str_glue("Genre diversity of personal playlists, genre definition {genre_def} ({genre_div$params$min_tracks}-{genre_div$params$max_tracks} tracks, coverage >= {genre_div$params$min_coverage}); {subset}; {category}: {metric}")),
-      "genre_div$summary (output/genre_diversity_by_type.csv)")
+      "genre_div$summary (output/rq2_genre_diversity.csv)")
   add(genre_div$models %>% filter(str_detect(term, "^category")) %>%
         pivot_longer(c(estimate, p), names_to = "metric") %>%
         transmute(name = str_glue("{gpre(genre_def)}_model_{outcome}_{slugify(term)}_{metric}"), value,

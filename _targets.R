@@ -157,7 +157,7 @@ stream_context_cols <- list(
 # insensitive, on the detailed context value; see assign_context_sources()).
 # context_4 = reco_algo / edito has priority over the algorithmic / editorial
 # rules. Own playlists and the favourites playlist are found by context_id.
-# CHECK output/all/context_detail_mapping.csv after the first run and adjust.
+# CHECK output/all/chk_context_mapping.csv after the first run and adjust.
 context_source_rules <- list(
   # Values checked 2026-11-18 on the distinct values of streams$context_type
   # (174 values; counts in notes/numbers_provenance.md §8). context_4 has
@@ -312,7 +312,7 @@ global_targets <- list(
                                     format = "file", repository = "local"),
   tar_target(creator_types,        read_creator_types(creator_followers_file, creator_min_followers, creator_min_ratio)),
   # The rule against 600 creators coded by hand (appendix): errors of the rule and of its neighbours
-  # (output/all/creator_rule_validation.csv). The coded sheet has account names: S3 only, never in the repo.
+  # (output/all/meth_annot_creator_rule.csv). The coded sheet has account names: S3 only, never in the repo.
   tar_target(creator_coding_file,  { etags_fixed_inputs; fetch_s3_file("records_w3/playlists_played/creator_coding.csv",
                                                       temp_path("creator_coding.csv")) },
                                     format = "file", repository = "local"),
@@ -503,7 +503,7 @@ global_targets <- list(
 
   # Passes over the plays (bucket loop, R/analyze_favorites.R): once for all users ------
   # Context mapping: ONE definition (source and family of each context, detailed contexts kept as such), made on
-  # the plays of all users; counts also by cell. CHECK output/all/context_detail_mapping.csv after a run.
+  # the plays of all users; counts also by cell. CHECK output/all/chk_context_mapping.csv after a run.
   tar_target(context_mapping_all,   make_context_mapping(streams_file, playlists_raw_all, context_source_rules,
                                                          own_playlist_detail_pattern, context_detail_max_levels, cells = user_cells),
                                     format = "rds", repository = "local"),
@@ -601,7 +601,7 @@ sample_targets <- tar_map(
                            repository = "local", format = "file"),
   st(gg_ltfsight,          plot_like_at_first_sight(favorites_replayed_file, window_end, censoring_main_horizon, .what = "raw", users = users),
                            repository = "local", format = "file"),
-  # Right-censoring sensitivity: main estimate + variants (also writes like_at_first_sight_censoring.csv)
+  # Right-censoring sensitivity: main estimate + variants (also writes sens_rq1_like_rank_censoring.csv)
   st(ltfs_censoring,       summarise_ltfs_censoring(favorites_replayed_file, window_end,
                                                     horizons_months = censoring_horizons,
                                                     main_variant = censoring_main_variant, users = users), repository = "local"),
@@ -635,7 +635,7 @@ sample_targets <- tar_map(
                            format = "rds", repository = "local"),
   st(gg_genre_div,         plot_genre_diversity_by_type(genre_div), repository = "local", format = "file"),
   st(gg_genre_div_subsets, plot_genre_diversity_by_type(genre_div, by_subset = TRUE,
-                             filename = out_path("genre_diversity_by_type_subsets.png")),
+                             filename = out_path("sens_rq2_genre_diversity_single_label.png")),
                            repository = "local", format = "file"),
   st(editorial_vs_users,   compare_editorial_users(editorial_shares, desc_stats), repository = "local"),
   st(gg_editorial_vs_users, plot_editorial_vs_users(editorial_vs_users), repository = "local", format = "file"),
@@ -677,7 +677,7 @@ sample_targets <- tar_map(
   st(tbl_supp_desc,        write_descriptive_stats(desc_stats), repository = "local", format = "file"),
 
   # Like dynamics (R/analyse_like_dynamics.R): the sample's counts ------
-  # the mapping of all users with the sample's counts (written to output/<sample>/context_detail_mapping.csv)
+  # the mapping of all users with the sample's counts (written to output/<sample>/chk_context_mapping.csv)
   st(context_mapping,      subset_context_mapping(context_mapping_all, cells), repository = "local"),
   st(context_family_table, make_context_family_mapping(context_mapping, context_family_params), repository = "local"),
   st(like_dynamics,        subset_like_dynamics(like_dynamics_all, cells), format = "rds"),
@@ -802,13 +802,13 @@ sample_targets <- tar_map(
 list(
   global_targets,
   sample_targets,
-  # the numbers of the three samples side by side (output/all/sample_comparison.csv)
+  # the numbers of the three samples side by side (output/all/num_sample_comparison.csv)
   tar_combine(sample_comparison, sample_targets[["misc_numbers"]],
               command = compare_samples(list(!!!.x)), repository = "local"),
   # `person` playlists in the control group side by side with respondents, single users and sharers, within paying
   # offer and size of the collection; respondents who are also in the control sample (output/all/sharing_control_strata*.csv;
   # notes/person_sharing_test.md T5). Outside the samples' flows: the control flow stays independent of the survey.
-  # Its figures to quote are in output/all/sharing_control_numbers.csv (name, value, description), not in misc_numbers.
+  # Its figures to quote are in output/all/num_sharing_control.csv (name, value, description), not in misc_numbers.
   tar_target(sharing_control_strata, summarise_sharing_control_strata(playlists_control, playlists_respondents, users_all,
                                                                        user_groups_respondents),
              format = "rds", repository = "local")

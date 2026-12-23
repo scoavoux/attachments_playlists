@@ -18,7 +18,7 @@ over the plays (targets without a sample suffix, or named `<name>_all`; files in
 per user, per user x song, or sums by *cell* of users (disjoint groups; a sample is a union of cells, see
 `R/make_data.R`). Each sample then has its own cheap targets, `<name>_<sample>`, which filter or add up these
 results and run the analysis (files in `output/<sample>/`). `sample_comparison` puts the numbers of the three
-samples side by side (`output/all/sample_comparison.csv`).
+samples side by side (`output/all/num_sample_comparison.csv`).
 
 ```bash
 Rscript -e 'targets::tar_make()'                                   # everything

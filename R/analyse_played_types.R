@@ -51,7 +51,7 @@ read_creator_types <- function(creator_file, min_followers, min_ratio){
 # Followees are in the file above 10 followers only, so the grid starts there.
 validate_creator_rule <- function(coding_file, creator_file, min_followers, min_ratio,
                                   followers_grid = c(10, 25, 50, 100, 200), ratio_grid = c(NA, 2, 5, 10),
-                                  filename = out_path("creator_rule_validation.csv")){
+                                  filename = out_path("meth_annot_creator_rule.csv")){
   cr <- read_csv(creator_file, col_types = cols(playlist_id = "c", creator_key = "c", profile = "c", followers = "d", followees = "d")) |>
     mutate(playlist_id = normid_r(playlist_id))
   d <- read_csv(coding_file, col_types = cols(.default = "c")) |>
@@ -202,7 +202,7 @@ summarise_played_type_shares <- function(played_playlists, production_input_file
                                          sheets = dsl_sheets_by_sample$control, frame_pi = NULL,
                                          round3_frame_file = character(0), max_noframe = 0.01,
                                          creator_types = NULL,
-                                         filename = out_path("played_types_shares.csv")){
+                                         filename = out_path("rq2_types_plays_by_source.csv")){
   pops <- played_type_populations(played_playlists, production_input_file, production_labels)
   if(!"coded" %in% names(dsl_gold)) dsl_gold$coded <- TRUE
   frame3 <- if(length(round3_frame_file)) read_csv(round3_frame_file, col_types = cols(.default = "c")) |>
@@ -273,7 +273,7 @@ summarise_played_type_shares <- function(played_playlists, production_input_file
 # the sources. Column headers give the share of the typed plays that each source holds (coverage).
 # The other playlist creators are shown by kind, users and independent curators, when the shares have them
 # (split = TRUE and creator_types given to summarise_played_type_shares()); else as one column.
-plot_played_type_shares <- function(played_type_shares, split = TRUE, filename = out_path("played_types_shares.png")){
+plot_played_type_shares <- function(played_type_shares, split = TRUE, filename = out_path("rq2_types_plays_by_source.png")){
   set_ggplot_options()
   split <- split && all(c("friends_ind", "friends_inst") %in% played_type_shares$source)
   src <- if(split) c("own", "friends_ind", "friends_inst", "editorial") else c("own", "friends", "editorial")

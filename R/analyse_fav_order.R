@@ -1,7 +1,7 @@
 # Where do the favourites without a like click come from? ------
 #
 # Check written 2026-12-18. About half of the songs of the favourites have no like click (click_loved) on any of
-# their plays (output/like_click_coverage.csv). The favourites playlist is ordered by date of the like, and the
+# their plays (output/meth_likes_click_coverage.csv). The favourites playlist is ordered by date of the like, and the
 # songs with a click ("anchors") have a known like date. So the position of a song without a click dates its like:
 #  - before the first anchor of the list ("old_edge"): liked before the first like we recorded;
 #  - after the last anchor ("new_edge");

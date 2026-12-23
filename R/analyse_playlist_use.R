@@ -82,7 +82,7 @@ plot_noplaylists <- function(users_playlists){
     ggplot(aes(n_playlists)) +
       geom_density() +
       labs(x = "No. of playlists", y = "")
-  filename <- str_glue(out_path("noplaylists.png"))
+  filename <- str_glue(out_path("desc_playlists_per_user.png"))
   ggsave(filename, gg)
   return(filename)
   

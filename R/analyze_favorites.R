@@ -344,7 +344,7 @@ fr_rank_like_sql <- "(nlisten_at_clicked_love IS NOT NULL AND NOT coalesce(click
 # Key like-at-first-sight numbers, computed in DuckDB from the parquet files
 # (one per logic), overall and by context of first play. pre_play songs out; ranks of likes clicked on a listened
 # play only (see fr_rank_like_sql).
-summarise_like_at_first_sight <- function(files, filename = out_path("like_at_first_sight_summary.csv"), users = NULL){
+summarise_like_at_first_sight <- function(files, filename = out_path("chk_like_rank_uncensored.csv"), users = NULL){
   one <- function(dir, logic){
     q <- function(where, label){
       rk <- fr_rank_like_sql
@@ -452,7 +452,7 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
         scale_x_continuous(breaks = 1:10)
   }
   zoomed_char <- ifelse(.zoomed, "zoomed", "unzoomed")
-  filename <- str_glue(out_path("like_at_first_sight_{.what}_{zoomed_char}{.suffix}.png"))
+  filename <- str_glue(out_path("rq1_like_rank_{.what}_{zoomed_char}{.suffix}.png"))
   if(.what == "raw" && !.zoomed) ggsave(filename, gg, width = 9, height = 6, bg = "white") else ggsave(filename, gg)
   return(filename)
 }
@@ -545,7 +545,7 @@ window_end_all <- function(streams_overview){
 # `main_variant` is flagged as the estimate to report (PI to confirm).
 summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12),
                                      main_variant = "fixed_horizon_12m",
-                                     filename = out_path("like_at_first_sight_censoring.csv"), users = NULL){
+                                     filename = out_path("sens_rq1_like_rank_censoring.csv"), users = NULL){
   E <- as.numeric(window_end)
   hz <- horizon_seconds(horizons_months)
   subsets <- c("all songs" = "TRUE",
@@ -656,7 +656,7 @@ context_around_like_shares <- function(d){
 }
 subset_context_around_like <- function(context_around_like, cells) context_around_like_shares(in_cells(context_around_like, cells))
 
-plot_context_around_like <- function(context_around_like, filename = out_path("context_around_like.png")){
+plot_context_around_like <- function(context_around_like, filename = out_path("sens_rq1_replays_around_like.png")){
   set_ggplot_options()
   d <- context_around_like %>% 
     filter(context_4 %in% c("organic", "edito", "reco_algo")) %>% 
@@ -680,7 +680,7 @@ plot_context_around_like <- function(context_around_like, filename = out_path("c
 # first sight (composition change at 0). .like_type = "later" keeps the same
 # songs on both sides of the like.
 plot_context_around_like_single <- function(context_around_like, .like_type = NULL,
-                                            filename = out_path("context_around_like_single.png")){
+                                            filename = out_path("sens_rq1_replays_around_like_single.png")){
   set_ggplot_options()
   d <- context_around_like
   if(!is.null(.like_type)) d <- filter(d, like_type %in% .like_type)

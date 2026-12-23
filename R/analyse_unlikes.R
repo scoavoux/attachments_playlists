@@ -113,7 +113,7 @@ make_like_clicks_file <- function(streams_file, nonlistened_file, favourite_song
 # another user's favourites, played recently, played by enough users) comes from ALL users of the file, so it is
 # the same whatever the sample.
 summarise_unlikes <- function(like_clicks_file, favourite_songs, playlist_membership_file, window_end, min_clicked = 30,
-                              withdrawn_days = 180, withdrawn_min_users = 5, filename = out_path("unlike_rates.csv"),
+                              withdrawn_days = 180, withdrawn_min_users = 5, filename = out_path("meth_likes_unlike_rates.csv"),
                               users = NULL){
   E <- as.numeric(window_end)
   con <- duck_connect(memory_limit = "1500MB", threads = 2)
@@ -205,7 +205,7 @@ summarise_unlikes <- function(like_clicks_file, favourite_songs, playlist_member
 #  - "in vs out": risk_ratio = Mantel-Haenszel risk ratio of being unliked, in against out, across the cells user
 #    x exposure bin that hold both kinds of songs (n_cells; n_users_with_ratio = users with such a cell). It
 #    compares songs of the same user clicked as long ago: no reference rate, no minimum per user.
-summarise_unlikes_by_regime <- function(unlikes, user_regimes, filename = out_path("unlikes_by_regime.csv")){
+summarise_unlikes_by_regime <- function(unlikes, user_regimes, filename = out_path("rq1_regimes_unlikes.csv")){
   reg <- user_regimes %>% filter(period == "all", regime != "insufficient_data") %>% select(hashed_id, regime)
   d <- reg %>% left_join(unlikes$users, by = "hashed_id") %>%
     mutate(across(c(matches("^n_(fav|clicked|unliked|expected)")), ~coalesce(.x, 0)))

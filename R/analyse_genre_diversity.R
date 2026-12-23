@@ -41,7 +41,7 @@
 #                       make even a one-style playlist look diverse. One tag per
 #                       track also keeps integer counts, hence the same indices
 #                       (PIE, rarefied richness) as the other definitions.
-#                       output/genre_style_tags_vocabulary.csv lists all tags
+#                       output/chk_genre_style_tags.csv lists all tags
 #                       with counts and whether they are dropped: CHECK IT and
 #                       refine style_tag_drop_regex if needed.
 #  - deezer_album_old : previous definition (Deezer album genre, artist fallback).
@@ -296,8 +296,8 @@ compute_playlist_genre_diversity <- function(dir, rarefy_m = 10L){
 # it carries), single-label playlists only, and families, for each genre
 # definition. Filters on size and genre coverage (per definition). Returns
 # list(summary, models, plot_data, vocabulary, params). Writes
-# output/genre_diversity_by_type.csv, ..._models.csv (column genre_def),
-# output/genre_vocabulary.csv and output/genre_style_tags_vocabulary.csv.
+# output/rq2_genre_diversity.csv, ..._models.csv (column genre_def),
+# output/chk_genre_vocabulary.csv and output/chk_genre_style_tags.csv.
 # ONE vocabulary for the three samples (one-pass design, 2026-12-19): the genre counts are made on the playlists of
 # all users, so the number of genres that normalises the Shannon index, the main style tag of a song and the two
 # vocabulary files (the same in every output/<sample>/) are those of all users.
@@ -305,7 +305,7 @@ summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlist
                                               min_tracks = 10L, max_tracks = 200L,
                                               min_coverage = 0.8,
                                               genre_counts_dir = NULL,
-                                              filename = out_path("genre_diversity_by_type.csv")){
+                                              filename = out_path("rq2_genre_diversity.csv")){
   an_cols <- names(playlists)[str_detect(names(playlists), "^an_")]
   pl <- filter_personal_playlists(playlists) %>%
     filter(if_any(all_of(an_cols), ~!is.na(.x))) %>%
@@ -404,9 +404,9 @@ summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlist
     vocab <- arrow::read_parquet(file.path(genre_counts_dir, "genre_vocabulary.parquet")) %>%
       group_by(genre_def) %>% mutate(share_songs = n_songs / sum(n_songs)) %>% ungroup() %>%
       arrange(genre_def, desc(n_songs))
-    write_csv(vocab, file.path(dirname(filename), "genre_vocabulary.csv"))
+    write_csv(vocab, file.path(dirname(filename), "chk_genre_vocabulary.csv"))
     write_csv(arrow::read_parquet(file.path(genre_counts_dir, "style_tag_vocabulary.parquet")),
-              file.path(dirname(filename), "genre_style_tags_vocabulary.csv"))
+              file.path(dirname(filename), "chk_genre_style_tags.csv"))
   }
   list(summary = summary, models = models, vocabulary = vocab,
        params = list(min_tracks = min_tracks, max_tracks = max_tracks, min_coverage = min_coverage),
@@ -419,7 +419,7 @@ summarise_genre_diversity_by_type <- function(playlist_genre_diversity, playlist
 # figure caption of the paper/deck (playlists with genre_div_min_tracks to
 # genre_div_max_tracks tracks, >= genre_div_min_coverage of tracks with a
 # genre; song main genre, else album, else artist).
-plot_genre_diversity_by_type <- function(genre_div, filename = out_path("genre_diversity_by_type.png"),
+plot_genre_diversity_by_type <- function(genre_div, filename = out_path("rq2_genre_diversity.png"),
                                          genre_def = "main", by_subset = FALSE){
   set_ggplot_options()
   gd <- genre_def

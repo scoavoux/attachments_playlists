@@ -35,7 +35,7 @@
 # The context_4 classification (precomputed by Deezer) has priority over the
 # regular expressions for algorithmic/editorial plays. The full mapping, with
 # play counts and the number of plays whose context_id matches one of the
-# user's playlists, is written to output/context_detail_mapping.csv: CHECK IT
+# user's playlists, is written to output/chk_context_mapping.csv: CHECK IT
 # before reading any result (it also carries the three-way family used by the
 # archiving regimes, see R/analyse_regimes.R).
 
@@ -97,7 +97,7 @@ normid_r <- function(x){
 # Counts plays by (context_4, context_detail), with the number of plays whose
 # context_id is one of the user's (favourites / other) playlists, then assigns
 # a base source to each pair with assign_context_sources().
-# output/context_detail_mapping.csv is now written by
+# output/chk_context_mapping.csv is now written by
 # make_context_family_mapping() (R/analyse_regimes.R), which adds the
 # three-way family (archive / catalogue / delegated / other) of each pair; it
 # is written here only if a filename is given.
@@ -420,7 +420,7 @@ like_dynamics_sample <- function(like_dynamics, sample = "all_kept"){
 # in n_likes_nonlistened, not in the hazard (the non-listened plays without a click are not in our tables, so a
 # rate including these likes would have no denominator). Contexts where plays are often cut short have more of
 # their likes there: read rel_propensity with n_likes_nonlistened beside it.
-summarise_like_hazard <- function(like_dynamics, filename = out_path("like_hazard.csv"), sample = "all_kept"){
+summarise_like_hazard <- function(like_dynamics, filename = out_path("rq1_like_hazard.csv"), sample = "all_kept"){
   like_dynamics <- like_dynamics_sample(like_dynamics, sample)
   mr <- like_dynamics$max_rank
   # listened plays only: a like clicked on a non-listened play is not an event of a play (see make_like_dynamics())
@@ -482,7 +482,7 @@ like_sample_caption <- function(variant, sample = NULL, level = "plays"){
 
 # Chance of a like at play k among songs not liked before, by context of play k
 plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "context_4",
-                             filename = out_path("like_hazard.png")){
+                             filename = out_path("rq1_like_hazard.png")){
   set_ggplot_options()
   v <- variant; dm <- dim
   lv <- c(all = "All", organic = "Organic", edito = "Editorial", reco_algo = "Algorithmic", stream_source_labels)
@@ -513,7 +513,7 @@ plot_like_hazard <- function(like_hazard, variant = "fixed_horizon_12m", dim = "
 # (ii) for never-liked pairs with >= 2 plays, composition of their plays 2+ by
 # context_4 and by source (and, for comparison, the plays after the like of
 # liked pairs).
-summarise_never_liked_survival <- function(like_dynamics, filename = out_path("never_liked_survival.csv"), sample = "all_kept"){
+summarise_never_liked_survival <- function(like_dynamics, filename = out_path("rq1_lasting_love.csv"), sample = "all_kept"){
   like_dynamics <- like_dynamics_sample(like_dynamics, sample)
   # liked = like clicked on a listened play (first_sight, later); pre_play and later_nl only as groups of their own
   pr <- like_dynamics$pairs %>%
@@ -557,7 +557,7 @@ lasting_love_survival <- function(never_liked_survival, variant = "fixed_horizon
 }
 
 plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m",
-                              filename = out_path("lasting_love.png")){
+                              filename = out_path("rq1_lasting_love.png")){
   set_ggplot_options()
   h <- str_match(variant, "^fixed_horizon_(\\d+)m$")[, 2]
   hz <- if(is.na(h)) "until the end of the data" else paste("in the", h, "months after the first play")
@@ -592,7 +592,7 @@ plot_lasting_love <- function(never_liked_survival, variant = "fixed_horizon_12m
 # An other like whose first listened play comes from the Favourites was liked before that play: like pre_play, it
 # is out of the rates and counted apart (n_pre_play_other).
 # Without the favourites table (in_fav all NA) n_other_like and p_liked_any_route are NA.
-summarise_first_play_like_rates <- function(like_dynamics, filename = out_path("first_play_like_rates.csv"), sample = "all_kept"){
+summarise_first_play_like_rates <- function(like_dynamics, filename = out_path("rq1_like_by_first_context.csv"), sample = "all_kept"){
   if(sample != "all_kept") stop("First-play like rates are computed on all pairs (sample all_kept)")
   has_fav <- any(!is.na(like_dynamics$plays$in_fav))
   other <- like_dynamics$plays %>% filter(rank_k == 1, !nl, like_group == "other_like")
@@ -633,7 +633,7 @@ summarise_first_play_like_rates <- function(like_dynamics, filename = out_path("
 # Share of plays by source, for: liked pairs, plays before the like (later
 # likes only), at the like, after the like (by like_group); never-liked pairs,
 # first play and replays (plays 2+).
-summarise_replays_by_source <- function(like_dynamics, filename = out_path("replays_by_source.csv"), sample = "all_kept"){
+summarise_replays_by_source <- function(like_dynamics, filename = out_path("rq1_replays_by_source.csv"), sample = "all_kept"){
   like_dynamics <- like_dynamics_sample(like_dynamics, sample)
   d <- like_dynamics$plays %>%
     mutate(segment = case_when(phase == "after" & like_group == "first_sight" ~ "after_like_first_sight",
@@ -659,8 +659,8 @@ summarise_replays_by_source <- function(like_dynamics, filename = out_path("repl
 
 # The three treatments of the other likes side by side (like_samples), for the numbers the text quotes: hazard at
 # a few ranks, relative propensity by context at rank 1 and 2+, plays per never-liked song, sources of the replays; and how many other likes are dated.
-# One long table (output/like_samples_comparison.csv): sample x variant x table x item: value, n.
-summarise_like_samples <- function(like_dynamics, samples = like_samples, filename = out_path("like_samples_comparison.csv")){
+# One long table (output/sens_rq1_like_undated_versions.csv): sample x variant x table x item: value, n.
+summarise_like_samples <- function(like_dynamics, samples = like_samples, filename = out_path("sens_rq1_like_undated_versions.csv")){
   tf <- tempfile(fileext = ".csv"); on.exit(unlink(tf))
   mr <- like_dynamics$max_rank
   res <- purrr::map_dfr(samples, function(sm){
@@ -911,7 +911,7 @@ subset_liked_listening <- function(liked_listening, stream_users, users){
 # Also, pooled: plays per liked song vs per non-liked song (the contrast the
 # shares make tangible).
 summarise_liked_listening <- function(liked_listening, min_plays = 100,
-                                      filename = out_path("liked_listening_share.csv")){
+                                      filename = out_path("rq1_liked_listening.csv")){
   u <- liked_listening$users
   long <- bind_rows(lapply(liked_definitions, function(d)
     u %>% transmute(variant, uid, dim, level, n_plays, n_songs, definition = d,
@@ -960,7 +960,7 @@ summarise_liked_listening <- function(liked_listening, min_plays = 100,
 #  - neither.
 # Derived from the counts of make_liked_listening() (both = fav + click_ever - fav_or_click): no new pass over the plays.
 # The snapshot has no dates: in the fixed-horizon variants a fav_only song may have been liked after the horizon.
-summarise_like_click_coverage <- function(liked_listening, filename = out_path("like_click_coverage.csv")){
+summarise_like_click_coverage <- function(liked_listening, filename = out_path("meth_likes_click_coverage.csv")){
   tot <- liked_listening$users %>%
     group_by(variant, dim, level) %>%
     summarize(across(c(n_plays, n_songs, matches("^n_(plays|songs)_(fav|click_ever|fav_or_click)$")), sum), .groups = "drop")

@@ -206,8 +206,8 @@ score_annotation_strategies <- function(gold_file, files, strategies, n_boot = 1
 }
 
 plot_annotation_strategies <- function(scores, eval_set,
-                                       filename = out_path("annotation_strategies.png"),
-                                       table_file = out_path("annotation_strategies.csv")){
+                                       filename = out_path("meth_annot_strategies_search.png"),
+                                       table_file = out_path("meth_annot_strategies_search.csv")){
   write_csv(scores, table_file)
   d <- scores |>
     mutate(panel = case_when(category == "Mean" ~ "Mean F1",

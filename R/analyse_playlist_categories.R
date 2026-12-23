@@ -66,7 +66,7 @@ plot_pl_annotations <- function(users_playlists){
      scale_fill_manual(values = family_colours) +
      theme(legend.position = "none")
   
-  filename <- str_glue(out_path("playlist_annotations_desc.png"))
+  filename <- str_glue(out_path("chk_types_per_user_uncorrected.png"))
   ggsave(filename, gg, width = 9, height = 6)
   return(filename)
 }

@@ -147,7 +147,7 @@ headline_stats_one <- function(ids, users, user_regimes, liked_users, uid_map, p
 summarise_headline_by_group <- function(users, user_groups, user_regimes, liked_listening, stream_users, playlists,
                                         users_playlists, favourite_songs, played_playlists, dsl_gold, sheets_own,
                                         regime_params, min_plays_liked = 100, plays_cuts = NULL,
-                                        filename = out_path("headline_by_group.csv")){
+                                        filename = out_path("meth_sample_headline.csv")){
   uid_map <- stream_users
   if(anyDuplicated(uid_map$uid) || anyDuplicated(uid_map$hashed_id)) stop("the users file of the stream extract has duplicates")
   liked_users <- liked_listening$users %>% filter(variant == "all_plays", dim == "all", level == "all")
@@ -180,7 +180,7 @@ misc_headline <- function(headline_by_group){
 }
 
 # Side by side: one row per number, one column per sample. numbers: named list (by sample) of misc_numbers tables.
-compare_samples <- function(numbers, filename = out_path("sample_comparison.csv")){
+compare_samples <- function(numbers, filename = out_path("num_sample_comparison.csv")){
   names(numbers) <- sub("^misc_numbers_", "", names(numbers))   # tar_combine() names them by target
   if(!all(names(numbers) %in% sample_names) || anyDuplicated(names(numbers))) stop("numbers: one table per sample, named by sample")
   for(s in names(numbers)) if(anyDuplicated(numbers[[s]]$name)) stop("duplicated names in the numbers of ", s)
@@ -291,7 +291,7 @@ sharing_survey_vars <- function(survey, birth_years = c(1920, 2010), max_bad_bir
 }
 
 analyse_sharing_types <- function(playlists, users, user_groups, survey, played_own = NULL, B = 500, B_contrast = 500,
-                                  seed = 20261221, min_cell = 20, filename = out_path("sharing_types.csv")){
+                                  seed = 20261221, min_cell = 20, filename = out_path("meth_sample_person_by_sharing.csv")){
   ug <- user_groups %>% filter(!is.na(account_users))
   if(!nrow(ug) || n_distinct(ug$single_user) < 2){
     message("sharing analysis: this sample has no variation in the declared number of users")

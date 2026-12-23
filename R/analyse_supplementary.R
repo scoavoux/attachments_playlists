@@ -88,13 +88,13 @@ compute_descriptive_stats <- function(playlists, users, users_playlists){
 # Writes the tables of compute_descriptive_stats() (target desc_stats).
 write_descriptive_stats <- function(desc_stats){
   res <- desc_stats$res; cats <- desc_stats$cats
-  filename <- out_path("supplementary_stats.md")
+  filename <- out_path("desc_sample.md")
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   knitr::kable(res, digits = 3, format = "pipe") %>% writeLines(filename)
-  write_csv(res, out_path("supplementary_stats.csv"))
-  filename2 <- out_path("playlist_categories_shares.md")
+  write_csv(res, out_path("desc_sample.csv"))
+  filename2 <- out_path("chk_types_playlists_uncorrected.md")
   c(str_glue("Mean number of labels per annotated playlist: {round(desc_stats$mean_labels, 3)}"), "",
     knitr::kable(cats, digits = 3, format = "pipe")) %>% writeLines(filename2)
-  write_csv(cats, out_path("playlist_categories_shares.csv"))
-  return(c(filename, out_path("supplementary_stats.csv"), filename2, out_path("playlist_categories_shares.csv")))
+  write_csv(cats, out_path("chk_types_playlists_uncorrected.csv"))
+  return(c(filename, out_path("desc_sample.csv"), filename2, out_path("chk_types_playlists_uncorrected.csv")))
 }

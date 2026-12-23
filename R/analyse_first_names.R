@@ -107,10 +107,10 @@ download_first_names <- function(url, dest, md5 = NULL, timeout = 300){
 # min_chars letters (default 3: "el" is a name above the threshold and the Spanish article); the stop list and the
 # kinship / self words (both normalised as the names).
 # Returns list(names = sorted character vector, births = tibble(name, births), info = one-row tibble with the
-# file's md5, size and counts), and writes the info to output/all/first_names_lookup_info.csv.
+# file's md5, size and counts), and writes the info to output/all/chk_sample_first_names_lookup.csv.
 build_first_names_lookup <- function(file, min_births = 2000, min_chars = 3, stop_words = first_names_stop_default,
                                      never = first_names_never_default, url = NA_character_,
-                                     filename = out_path("first_names_lookup_info.csv")){
+                                     filename = out_path("chk_sample_first_names_lookup.csv")){
   dir <- tempfile("first_names_"); on.exit(unlink(dir, recursive = TRUE))
   csv <- first_names_csv_entries(utils::unzip(file, exdir = dir))
   if(length(csv) != 1) stop("the INSEE first-names zip should hold one csv, it holds ", length(csv))
@@ -158,7 +158,7 @@ build_first_names_variants <- function(file, params, url = NA_character_){
             min_births_10000 = list(min_births = 10000, stop_words = params$stop_words),
             no_stop_list = list(min_births = params$min_births, stop_words = character(0)))
   purrr::imap(v, ~ build_first_names_lookup(file, .x$min_births, params$min_chars, .x$stop_words, params$never, url = url,
-                                            filename = out_path(paste0("first_names_lookup_info_", .y, ".csv"))))
+                                            filename = out_path(paste0("chk_sample_first_names_lookup_", .y, ".csv"))))
 }
 
 # Title -> the set of first names it holds (pure function; a list with one character vector per title, unique
@@ -241,9 +241,9 @@ first_names_r_class <- function(r) factor(ifelse(r >= 3, "3+", as.character(r)),
 #   share of `person` playlists carrying a recurring first name; share of the own-playlist plays (labelled own
 #   playlists, favourites excluded) and of the plays of `person` playlists going to playlists that carry one,
 #   pooled over plays and as the mean of the per-account shares (accounts with >= 1 such play);
-# with the lookup's md5 and number of names. An empty base gives NA (not NaN). Writes first_names_summary.csv
+# with the lookup's md5 and number of names. An empty base gives NA (not NaN). Writes meth_sample_first_names.csv
 # (filename NULL: no file). Long table: measure, base, value, n.
-summarise_first_names <- function(acc, first_names, filename = out_path("first_names_summary.csv")){
+summarise_first_names <- function(acc, first_names, filename = out_path("meth_sample_first_names.csv")){
   bases <- list(makers = acc, person_ge1 = filter(acc, n_person >= 1), person_ge2 = filter(acc, n_person >= 2))
   row <- function(measure, base, value, n) tibble(measure = measure, base = base, value = value, n = n)
   ratio <- function(a, b) if(sum(b) > 0) sum(a) / sum(b) else NA_real_
@@ -320,7 +320,7 @@ first_names_adjacent <- function(x, outcome, base, specs){
 # Expected under the hypothesis: mean R about +1 at 2 users and +2 at 3 against 1 (the owner does not name their
 # own playlists), within the household x children cells too; otherwise not a sign of sharing.
 analyse_first_names_sharing <- function(acc, users, user_groups, survey, min_cell = 20,
-                                        filename = out_path("first_names_sharing.csv")){
+                                        filename = out_path("meth_sample_first_names_by_sharing.csv")){
   cov <- sharing_user_covariates(users, user_groups, survey)
   if(!nrow(cov) || n_distinct(cov$sharing) < 2){ message("first names: no variation in the declared number of users"); return(NULL) }
   d <- cov %>% inner_join(acc %>% select(hashed_id, n_person, n_recurring, n_person_recurring), by = "hashed_id") %>%
@@ -363,7 +363,7 @@ analyse_first_names_sharing <- function(acc, users, user_groups, survey, min_cel
 # distinct coded titles, and how many of them hold >= 1 first name, and >= 1 first name without the `artist` label.
 # Drawn playlists that are not own playlists of this sample are left out. No title leaves the function.
 # filename NULL: no file.
-first_names_gold_counts <- function(playlists, dsl_gold, first_names, sheets, filename = out_path("first_names_gold_check.csv")){
+first_names_gold_counts <- function(playlists, dsl_gold, first_names, sheets, filename = out_path("chk_sample_first_names_gold.csv")){
   if(!"coded" %in% names(dsl_gold)) dsl_gold$coded <- TRUE
   if(!"title_id" %in% names(dsl_gold)) dsl_gold$title_id <- paste0(dsl_gold$sheet, ":", dsl_gold$sample_id)
   pl <- filter_personal_playlists(playlists) %>% filter(!is.na(an_person)) %>%
@@ -392,8 +392,8 @@ first_names_gold_counts <- function(playlists, dsl_gold, first_names, sheets, fi
 # Sensitivity of the first-name measures to the lookup (target first_names_sensitivity): the sample's summary
 # (summarise_first_names()) and gold check (first_names_gold_counts()) with each lookup of `lookups` (named list: the
 # main one and build_first_names_variants()), stacked with a column `lookup`. Counts and shares only. Writes
-# first_names_sensitivity.csv and first_names_sensitivity_gold.csv.
-analyse_first_names_sensitivity <- function(playlists, played_own, dsl_gold, lookups, sheets, filename = out_path("first_names_sensitivity.csv")){
+# sens_meth_sample_first_names_lookup.csv and first_names_sensitivity_gold.csv.
+analyse_first_names_sensitivity <- function(playlists, played_own, dsl_gold, lookups, sheets, filename = out_path("sens_meth_sample_first_names_lookup.csv")){
   r <- purrr::imap(lookups, function(lk, nm){
     acc <- first_name_accounts_table(playlists, played_own, lk)
     list(summary = summarise_first_names(acc, lk, filename = NULL) %>% mutate(lookup = nm, .before = 1),
