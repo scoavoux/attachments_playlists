@@ -213,11 +213,8 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
   cols <- paste0("s.", c("ts_listen", "song_id", "click_loved", "context_4", extra_cols), collapse = ", ")
   buckets <- streams_buckets(con, streams_file)
   out <- list()
-  # timing log (output/all/timing_log.csv for the passes on all users): seconds to load each bucket and to run the caller's queries on it
-  caller <- tryCatch(as.character(sys.call(-1)[[1]])[1], error = function(e) NA_character_)
   for(i in seq_along(buckets)){
     b <- buckets[i]
-    t_load <- Sys.time()
     DBI::dbExecute(con, "DROP TABLE IF EXISTS s; DROP TABLE IF EXISTS s0; DROP TABLE IF EXISTS uf; DROP TABLE IF EXISTS xs;")
     for(tb in c("s", "uf", "xs", "xb")) DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s_all", tb))
     DBI::dbExecute(con, sprintf("
@@ -260,7 +257,6 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
     DBI::dbExecute(con, "DROP TABLE IF EXISTS xb")
     DBI::dbExecute(con, "CREATE TEMP TABLE xb AS
       SELECT DISTINCT x.uid, x.song_id FROM xs x JOIN uf USING (uid) WHERE x.ts_listen <= uf.user_first + 31557600")
-    t_fun <- Sys.time()
     if(is.null(cells)){
       r <- fun(con, kept, b)
       if(!is.null(r)) attr(r, "bucket") <- b
@@ -280,7 +276,6 @@ fr_bucket_loop <- function(streams_file, logic, fun, user_subset = NULL,
       }
       for(tb in c("s", "uf", "xs", "xb")) DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s; DROP TABLE IF EXISTS %s_all", tb, tb))
     }
-    log_timing(caller, b, load = as.numeric(t_fun - t_load, units = "secs"), run = as.numeric(Sys.time() - t_fun, units = "secs"))
   }
   out
 }

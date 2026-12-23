@@ -36,9 +36,6 @@ DUCKDB_THREADS=12
 DUCKDB_TEMP_DIR=/tmp/duckdb_tmp
 ```
 
-`output/all/timing_log.csv` records, for each pass over the plays, the seconds spent loading each bucket of
-users and running the queries on it.
-
 ## Playlists played from (titles and tracklists)
 
 After `streams_file` is built, on the server (one run covers the three samples):
