@@ -1,18 +1,18 @@
 placement,file,target,sample,note
 Figure 1,rq1_flow_shares_by_source.png,gg_plays_by_source,nonsharers,where the plays come from (pooled)
-Figure 1b,rq1_flow_shares_by_user.png,gg_regimes_shares,nonsharers,the same shares by user (no threshold)
+Figure 1b,rq1_flow_shares_by_user.png,gg_regimes_shares,nonsharers,shares by user: users with 1000+ plays; denominator = plays of known family (other out)
 Figure 2,rq1_like_hazard.png,gg_like_hazard,nonsharers,like at play k among songs still at risk
-Figure 2b,rq1_like_rank_raw_unzoomed.png,gg_ltfsight,nonsharers,rank of the like (likes clicked during a play)
+Figure 2b,rq1_like_rank_raw_unzoomed.png,gg_ltfsight,nonsharers,rank of the like (likes clicked during a listened play)
 Figure 3,rq1_lasting_love.png,gg_lasting_love,nonsharers,replays of liked and never-liked songs
 Figure 3b,sens_rq1_replays_around_like.png,gg_context_around_like,nonsharers,sources of plays around the like
 Table 1,rq2_types_playlists.csv,types_table,nonsharers,types of personal playlists (DSL-corrected)
 Figure 4,rq2_types_users.png,gg_type_prevalence,nonsharers,share of users with each type
-Figure 4b,rq2_types_users_pairs.png,gg_type_cooccurrence,nonsharers,co-occurrence of types across a user's playlists
+Figure 4b,rq2_types_users_pairs.png,gg_type_cooccurrence,nonsharers,two playlists of a user: types found together against chance
 Figure 5,sens_rq2_genre_diversity_single_label.png,gg_genre_div_subsets,nonsharers,genre diversity by type (or rq2_genre_diversity.png)
 Figure 6,rq2_types_curators_supply.png,gg_editorial_vs_users,nonsharers,what curators supply
 Figure 7,rq2_types_plays_by_source.png,gg_played_type_shares,nonsharers,what users play from
 Figure 8,rq2_types_liked_share.png,gg_liked_share,nonsharers,share of liked songs by playlist type
-Appendix B,meth_annot_strategies_search.png,gg_annotation_strategies,all,validation scores of the classifiers
+Appendix B,meth_annot_strategies_search.png,gg_annotation_strategies,all,scores of the classifiers on the search (tuning) set
 Appendix C,meth_likes_routes.png,gg_like_routes,nonsharers,how songs enter the favourites
 Appendix D,rq1_regimes_shares_ternary.png,gg_regimes_shares_ternary,nonsharers,archiving regimes (exploratory)
 Appendix D,rq1_regimes_features.png,gg_regimes_features,nonsharers,archiving regimes (exploratory)

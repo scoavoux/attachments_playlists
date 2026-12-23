@@ -349,10 +349,11 @@ summarise_like_at_first_sight <- function(files, filename = out_path("chk_like_r
     q <- function(where, label){
       rk <- fr_rank_like_sql
       fr_query(dir, users = users, sql = sprintf("
-        SELECT '%s' AS logic, '%s' AS subset,
+        SELECT '%1$s' AS logic, '%2$s' AS subset,
           count(*) AS n_user_songs,
           count(nlisten_at_clicked_love) AS n_liked,
           count(*) FILTER (WHERE %4$s) AS n_liked_in_play,
+          1 - count(*) FILTER (WHERE %4$s) / nullif(count(nlisten_at_clicked_love), 0) AS share_later_nl,
           avg(CASE WHEN nlisten_at_clicked_love IS NOT NULL THEN 1.0 ELSE 0 END) AS share_songs_liked,
           avg(CASE WHEN nlisten_at_clicked_love = 1 THEN 1.0 ELSE 0 END) FILTER (WHERE %4$s) AS share_likes_at_play1,
           avg(CASE WHEN nlisten_at_clicked_love <= 5 THEN 1.0 ELSE 0 END) FILTER (WHERE %4$s) AS share_likes_by_play5,
@@ -435,7 +436,7 @@ plot_like_at_first_sight <- function(favorites_replayed_file, window_end, horizo
         scale_y_log10(label = scales::comma, breaks = 10^(0:6)) +
         annotation_custom(ggplotGrob(inset), xmin = 3.5, xmax = 11.6, ymin = 10^3.9, ymax = 10^6.1) +
         labs(x = "Play rank at the like (1 = liked at first play)", y = "Likes (log scale)",
-             caption = "Likes made while the song is playing.") +
+             caption = "Likes clicked during a listened play (30 seconds or more); songs liked before their first listened play left out.") +
         theme(plot.caption = element_text(hjust = 0))
     }
   } else if(.what == "by_device"){
@@ -580,6 +581,7 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
         count(*) FILTER (WHERE {x$S}) AS n_user_songs,
         count(*) FILTER (WHERE {x$S} AND {L}) AS n_liked,
         count(*) FILTER (WHERE {x$S} AND {K}) AS n_liked_in_play,
+        1 - count(*) FILTER (WHERE {x$S} AND {K}) / nullif(count(*) FILTER (WHERE {x$S} AND {L}), 0) AS share_later_nl,
         avg(CASE WHEN {L} THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S}) AS share_songs_liked,
         avg(CASE WHEN nlisten_at_clicked_love = 1 THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S} AND {K}) AS share_likes_at_play1,
         avg(CASE WHEN nlisten_at_clicked_love <= 5 THEN 1.0 ELSE 0 END) FILTER (WHERE {x$S} AND {K}) AS share_likes_by_play5,
@@ -594,7 +596,7 @@ summarise_ltfs_censoring <- function(dir, window_end, horizons_months = c(6, 12)
       FROM fr WHERE NOT {fr_pre_play_sql} AND ({subset_where})")) %>% 
       mutate(across(everything(), as.numeric))
     if(!x$ltfs){
-      r <- mutate(r, across(c(n_user_songs, n_liked, n_liked_in_play, share_songs_liked, share_likes_at_play1, share_likes_by_play5,
+      r <- mutate(r, across(c(n_user_songs, n_liked, n_liked_in_play, share_later_nl, share_songs_liked, share_likes_at_play1, share_likes_by_play5,
                               median_play_rank_at_like, median_plays_liked, median_plays_not_liked,
                               mean_plays_liked, mean_plays_not_liked), ~NA_real_))
     }

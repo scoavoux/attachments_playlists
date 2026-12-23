@@ -80,7 +80,7 @@
 #      mixed     : none of the three >= t.
 #    If t < 0.5 two shares can both pass: the dominant one (argmax among those
 #    >= t) wins; the number of users qualifying twice and of exact ties is
-#    reported (output/regimes_qualification.csv). Main t = t_main (0.4); grid
+#    reported (output/rq1_regimes_qualification.csv). Main t = t_main (0.4); grid
 #    t_grid (0.3 ... 0.5) plus "plurality" (argmax of the three shares, no
 #    threshold, never "mixed"); both denominators.
 # 4. Data-driven check: Gaussian mixture (mclust, if installed) or k-means on
@@ -298,8 +298,8 @@ summarise_context_family_plays <- function(profiles, filename = out_path("rq1_fl
 # sources grouped by family (archive, catalogue, delegated, other), pooled over users (every play counts once). A
 # source split over two families (search, other) is shown once per family. Writes
 # output/<sample>/rq1_flow_shares_by_source.png.
-flow_family_labels <- c(archive = "Archive", catalogue = "Catalogue (self-directed)",
-                        delegated = "Delegated (algorithmic + editorial)", other = "Other / unknown")
+flow_family_labels <- c(archive = "Archive", catalogue = "Catalogue\n(self-directed)",
+                        delegated = "Delegated\n(algorithmic + editorial)", other = "Other / unknown")
 plot_plays_by_source <- function(context_family_plays, filename = out_path("rq1_flow_shares_by_source.png")){
   set_ggplot_options()
   fam <- context_family_plays %>% filter(table == "overall", family %in% names(flow_family_labels)) %>%
@@ -310,7 +310,10 @@ plot_plays_by_source <- function(context_family_plays, filename = out_path("rq1_
     group_by(family, source) %>% summarize(share = sum(share_of_all_plays), .groups = "drop") %>%
     inner_join(fam, by = "family") %>%
     mutate(family_lab = factor(family_lab, levels = fam$family_lab),
-           source_lab = coalesce(unname(stream_source_labels[source]), source)) %>%
+           # an organic play of a playlist that is neither the user's own nor a Deezer editorial one: another
+           # user's or curator's playlist chosen by the user (catalogue), not an unknown source
+           source_lab = ifelse(family == "catalogue" & source == "other", "Other users' playlists",
+                               coalesce(unname(stream_source_labels[source]), source))) %>%
     filter(share >= .0005) %>%   # a source with almost no play in a family (search counted as other) is left out
     arrange(family_lab, share) %>% mutate(row = factor(paste(family, source), levels = unique(paste(family, source))))
   lab <- setNames(d$source_lab, as.character(d$row))
@@ -319,27 +322,38 @@ plot_plays_by_source <- function(context_family_plays, filename = out_path("rq1_
     geom_text(aes(label = scales::percent(share, accuracy = .1)), hjust = -.1, size = 3.3) +
     scale_y_discrete(labels = lab) +
     scale_x_continuous(labels = scales::percent, expand = expansion(mult = c(0, .15))) +
-    scale_fill_manual(values = source_colours, na.value = "grey70") +
+    scale_fill_manual(values = c(source_colours, "Other users' playlists" = unname(playlist_source_colours["Other users' playlists"])),
+                      na.value = "grey70") +
     facet_grid(family_lab ~ ., scales = "free_y", space = "free_y", switch = "y") +
-    labs(x = "Share of all plays (pooled over users)", y = NULL) +
-    theme(strip.placement = "outside", strip.text.y.left = element_text(angle = 0, hjust = 1))
+    labs(x = "Share of all plays (pooled over users)", y = NULL,
+         caption = "Every play counts once (heavy listeners weigh more).\nSources under 0.05% of plays are not drawn; family totals include them.") +
+    theme(strip.placement = "outside", strip.text.y.left = element_text(angle = 0, hjust = 1),
+          plot.caption = element_text(hjust = 0), plot.caption.position = "plot")
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
-  ggsave(filename, gg, width = 9, height = 4.5, bg = "white")
+  ggsave(filename, gg, width = 10.5, height = 5.2, bg = "white")
   filename
 }
 
-# Numbers of the flow for misc_numbers: pooled shares of all plays by family and by source within family.
+# Numbers of the flow for misc_numbers: pooled shares of all plays by family and by source within family, and by
+# family among the plays of known family (other out: the denominator of the users' shares of Figure 1b).
 misc_flow <- function(context_family_plays){
+  ov <- context_family_plays %>% filter(table == "overall")
+  known <- sum(ov$n_plays[ov$family != "other"])
   bind_rows(
+    ov %>% filter(family != "other") %>%
+      transmute(name = str_glue("flow_share_known_plays_{family}"), value = n_plays / known,
+                description = str_glue("Share of the plays of known family (pooled over users) of family {family}")),
     context_family_plays %>% filter(table == "overall") %>%
       transmute(name = str_glue("flow_share_plays_{family}"), value = share_of_all_plays,
                 description = str_glue("Share of all plays (pooled over users) of family {family}")),
     context_family_plays %>% filter(table == "by_source") %>%
       group_by(family, source) %>% summarize(value = sum(share_of_all_plays), .groups = "drop") %>%
       transmute(name = str_glue("flow_share_plays_{family}_{source}"), value,
-                description = str_glue("Share of all plays (pooled over users) from source {source}, family {family}")),
+                description = str_glue("Share of all plays (pooled over users) from source {source}, family {family}",
+                                       "{ifelse(family == 'catalogue' & source == 'other', ' (organic plays of playlists of other users or curators)', '')}")),
     tibble(name = "flow_n_plays", value = sum(context_family_plays$n_plays[context_family_plays$table == "overall"]),
-           description = "Number of plays of the sample (all families)"))
+           description = "Number of plays of the sample (all families)")) %>%
+    mutate(name = as.character(name), description = as.character(description))
 }
 
 # Features per user x period ------
@@ -484,10 +498,10 @@ bimodality_coefficient <- function(x){
 
 # Summaries ------
 # Writes to output/: rq1_regimes_summary.csv (shares by rule x denominator x
-# variable x group, fine and coarse regimes), regimes_qualification.csv,
-# regimes_features_median.csv, regimes_transitions.csv,
-# regimes_transitions_stability.csv, regimes_share_distribution.csv,
-# regimes_share_stats.csv, regimes_clusters.csv.
+# variable x group, fine and coarse regimes), rq1_regimes_qualification.csv,
+# rq1_regimes_features_median.csv, rq1_regimes_transitions.csv,
+# rq1_regimes_transitions_stability.csv, rq1_regimes_share_distribution.csv,
+# rq1_regimes_share_stats.csv, rq1_regimes_clusters.csv.
 summarise_regimes <- function(user_regimes, regimes_clusters, users_playlists, params,
                               filename = out_path("rq1_regimes_summary.csv")){
   out <- function(x) str_replace(filename, "_summary\\.csv$", x)

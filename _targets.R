@@ -669,7 +669,7 @@ sample_targets <- tar_map(
   st(gg_played_type_shares, plot_played_type_shares(played_type_shares), repository = "local", format = "file"),
   st(playlist_types_numbers, bind_rows(misc_playlist_types(types_table, type_prevalence, liked_share, played_scope,
                                                            type_prevalence_sim),
-                                       misc_played_types(played_type_shares),
+                                       misc_played_types(played_type_shares), misc_type_pairs(type_cooccurrence),
                                        misc_creator_rule(creator_rule_validation)), repository = "local"),
 
   # Supplementary materials (R/analyse_supplementary.R) ------
@@ -806,7 +806,7 @@ list(
   tar_combine(sample_comparison, sample_targets[["misc_numbers"]],
               command = compare_samples(list(!!!.x)), repository = "local"),
   # `person` playlists in the control group side by side with respondents, single users and sharers, within paying
-  # offer and size of the collection; respondents who are also in the control sample (output/all/sharing_control_strata*.csv;
+  # offer and size of the collection; respondents who are also in the control sample (output/all/meth_sample_person_control_strata*.csv;
   # notes/person_sharing_test.md T5). Outside the samples' flows: the control flow stays independent of the survey.
   # Its figures to quote are in output/all/num_sharing_control.csv (name, value, description), not in misc_numbers.
   tar_target(sharing_control_strata, summarise_sharing_control_strata(playlists_control, playlists_respondents, users_all,

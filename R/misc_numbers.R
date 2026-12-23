@@ -64,11 +64,14 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
     "desc_stats$cats")
 
   # Like at first sight, no right-censoring correction (left-censoring logic "fixed")
+  ltfs_rule <- paste("songs liked before their first listened play out; rank metrics on likes clicked during a listened play",
+                     "(n_liked_in_play; share_later_nl = liked songs whose first click was on a later non-listened play);",
+                     "undated favourites (no click) count as not liked")
   ls <- readr::read_csv(ltfs_summary_file[1], show_col_types = FALSE) %>%
     mutate(sub = subset_slug[subset]) %>%
     pivot_longer(-c(logic, subset, sub), names_to = "metric")
   add(transmute(ls, name = str_glue("ltfs_{logic}_{sub}_{metric}"), value,
-                description = str_glue("{metric}; {subset}; left-censoring logic {logic}; no right-censoring correction")),
+                description = str_glue("{metric}; {subset}; left-censoring logic {logic}; no right-censoring correction; {ltfs_rule}")),
       "ltfs_summary (output/chk_like_rank_uncensored.csv)")
 
   # Right-censoring variants; "ltfs_main_*" = the variant flagged main
@@ -78,10 +81,10 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
     pivot_longer(-c(variant, subset, sub, main), names_to = "metric") %>%
     filter(!is.na(value))
   add(transmute(lc, name = str_glue("ltfs_cens_{variant}_{sub}_{metric}"), value,
-                description = str_glue("{metric}; {subset}; right-censoring variant {variant}; left-censoring fixed")),
+                description = str_glue("{metric}; {subset}; right-censoring variant {variant}; left-censoring fixed; {ltfs_rule}")),
       "ltfs_censoring (output/sens_rq1_like_rank_censoring.csv)")
   add(transmute(filter(lc, main), name = str_glue("ltfs_main_{sub}_{metric}"), value,
-                description = str_glue("MAIN ESTIMATE ({variant}): {metric}; {subset}")),
+                description = str_glue("MAIN ESTIMATE ({variant}): {metric}; {subset}; {ltfs_rule}")),
       "ltfs_censoring (main variant)")
 
   # Observation window, plays by context
@@ -220,7 +223,7 @@ make_misc_numbers <- function(desc_stats, ltfs_summary_file, ltfs_censoring, str
         pivot_longer(c(estimate, p), names_to = "metric") %>%
         transmute(name = str_glue("{gpre(genre_def)}_model_{outcome}_{slugify(term)}_{metric}"), value,
                   description = str_glue("OLS of {outcome} on type (ref. genre) + log(n_tracks), single-label playlists, genre definition {genre_def}: {term}, {metric}")),
-      "genre_div$models (output/genre_diversity_by_type_models.csv)")
+      "genre_div$models (output/rq2_genre_diversity_models.csv)")
 
   # Who makes playlists (respondents sample only)
   if(!is.null(playlists_socdem)) add(playlists_socdem %>%

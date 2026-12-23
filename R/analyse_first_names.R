@@ -392,7 +392,7 @@ first_names_gold_counts <- function(playlists, dsl_gold, first_names, sheets, fi
 # Sensitivity of the first-name measures to the lookup (target first_names_sensitivity): the sample's summary
 # (summarise_first_names()) and gold check (first_names_gold_counts()) with each lookup of `lookups` (named list: the
 # main one and build_first_names_variants()), stacked with a column `lookup`. Counts and shares only. Writes
-# sens_meth_sample_first_names_lookup.csv and first_names_sensitivity_gold.csv.
+# sens_meth_sample_first_names_lookup.csv and sens_meth_sample_first_names_lookup_gold.csv.
 analyse_first_names_sensitivity <- function(playlists, played_own, dsl_gold, lookups, sheets, filename = out_path("sens_meth_sample_first_names_lookup.csv")){
   r <- purrr::imap(lookups, function(lk, nm){
     acc <- first_name_accounts_table(playlists, played_own, lk)
