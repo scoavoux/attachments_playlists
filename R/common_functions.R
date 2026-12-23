@@ -14,6 +14,19 @@ with_sample <- function(sample, expr){
   expr   # evaluated here: default arguments read the sample when the function runs
 }
 
+# One line per step in output/all/timing_log.csv (output/<sample>/ for a step of a sample) (time, label, bucket, seconds to load and to run, DuckDB
+# settings of the environment): to see where a server run spends its time. Never fails the caller.
+log_timing <- function(label, bucket = NA, load = NA, run = NA, file = out_path("timing_log.csv")){
+  try({
+    dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
+    row <- data.frame(time = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), label = label, bucket = bucket,
+                      load_s = round(load, 1), run_s = round(run, 1),
+                      memory_limit = Sys.getenv("DUCKDB_MEMORY_LIMIT", NA), threads = Sys.getenv("DUCKDB_THREADS", NA))
+    utils::write.table(row, file, sep = ",", row.names = FALSE, col.names = !file.exists(file), append = file.exists(file), qmethod = "double")
+  }, silent = TRUE)
+  invisible(NULL)
+}
+
 initialize_s3 <- function(){
   require("paws")
   s3 <- paws::s3(config = list(
