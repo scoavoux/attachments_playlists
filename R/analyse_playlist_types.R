@@ -82,56 +82,57 @@ summarise_type_prevalence <- function(playlists, filename = out_path("rq2_types_
   res
 }
 
-# 2c. Co-occurrence of the nine types across a user's playlists (2026-12-23, notes/refactor_plan_2026-12-23.md).
-# For each ordered pair (A, B), among users with >= 1 annotated personal playlist of type A: the share who also
-# have one of type B (p_b_given_a). Read raw, it mostly shows prevalence and the number of playlists (a user with 40
-# playlists has nearly every type), so it is set against a null: the users' playlists dealt out again at random
-# among the users of the stratum, each user keeping their number of playlists and each playlist its labels (B draws).
-# ratio_to_null > 1: users who make A make B more than their number of playlists predicts. lift and phi:
-# symmetric, prevalence-adjusted, no control for counts. p_b_given_a_playlist: within one playlist (share of A
-# playlists also labelled B), a label mix rather than a repertoire. Strata of the number of annotated playlists
-# (all; 2-4; 5-9; 10+), the null drawn within each. Classifier error is not in it (see type_prevalence_sim).
-# Writes output/<sample>/rq2_types_users_pairs.csv.
-summarise_type_cooccurrence <- function(playlists, B = 200, seed = 20261223,
-                                        filename = out_path("rq2_types_users_pairs.csv")){
+# 2c. Which types go together in users' repertoires (2026-12-23, notes/refactor_plan_2026-12-23.md). For each pair
+# of the nine types: the number of users with >= 1 annotated personal playlist of each (n_both), against the number
+# expected if, among users with the same number of annotated playlists, having one type said nothing about having the
+# other: expected_both = sum over groups g of n_a,g * n_b,g / N_g. ratio = n_both / expected_both: 1 = as often as
+# chance, > 1 = the two types go together, < 1 = one replaces the other. The observed prevalence of each type is kept
+# exactly in every group (a type made by few heavy users stays rare), and heavy users having every type is in the
+# expectation. expected_lo/hi: 95% range of n_both under that independence (sum of hypergeometric counts, normal
+# approximation). A playlist labelled with both types makes its user have both: n_playlists_both_labels and
+# share_users_both_same_playlist say how much of n_both comes from such playlists. Rows type_a == type_b give the
+# prevalence (share_a). Main stratum: users with 2+ annotated playlists (a repertoire); also 1+, 2-4, 5-9, 10+.
+# Classifier error is not in it (see type_prevalence_sim). Writes output/<sample>/rq2_types_users_pairs.csv.
+type_pairs_groups <- function(n) cut(n, c(0:10, 15, 20, 30, 50, Inf))
+summarise_type_cooccurrence <- function(playlists, filename = out_path("rq2_types_users_pairs.csv")){
   long <- personal_types_long(playlists) %>% distinct(hashed_id, pid, category, .keep_all = TRUE) %>%
     filter(category %in% type_order)
   pl <- long %>% distinct(hashed_id, pid)
-  X <- matrix(FALSE, nrow(pl), length(type_order), dimnames = list(NULL, type_order))   # playlist x type
+  X <- matrix(0, nrow(pl), length(type_order), dimnames = list(NULL, type_order))   # playlist x type (0/1)
   pos <- long %>% filter(value == 1) %>% mutate(i = match(paste(hashed_id, pid), paste(pl$hashed_id, pl$pid)),
                                                 j = match(category, type_order))
-  X[cbind(pos$i, pos$j)] <- TRUE
+  X[cbind(pos$i, pos$j)] <- 1
   owner <- match(pl$hashed_id, unique(pl$hashed_id))
+  H <- rowsum(X, owner) > 0                                  # user x type: >= 1 playlist of the type
   n_pl <- tabulate(owner)
-  stratum_of <- cut(n_pl, c(0, 1, 4, 9, Inf), labels = c("1", "2-4", "5-9", "10+"))
-  has <- function(own, rows) rowsum(X[rows, , drop = FALSE] * 1, own, reorder = FALSE) > 0   # user x type
-  cond <- function(H){ n_a <- colSums(H); n_ab <- crossprod(H * 1); sweep(n_ab, 1, n_a, "/") }  # [a, b] = P(b | a)
-  within <- { n_a <- colSums(X); sweep(crossprod(X * 1), 1, n_a, "/") }
-  set.seed(seed)
-  one <- function(label, users){
-    rows <- which(owner %in% users)
-    own <- owner[rows]
-    H <- has(own, rows)
-    N <- nrow(H); n_a <- colSums(H); n_ab <- crossprod(H * 1)
-    obs <- sweep(n_ab, 1, n_a, "/")
-    sims <- replicate(B, cond(has(sample(own), rows)), simplify = "array")
-    pa <- n_a / N
-    lift <- n_ab * N / outer(n_a, n_a)
-    phi <- (n_ab / N - outer(pa, pa)) / sqrt(outer(pa * (1 - pa), pa * (1 - pa)))
-    g <- expand.grid(a = seq_along(type_order), b = seq_along(type_order))
-    ix <- cbind(g$a, g$b)
-    tibble(stratum = label, type_a = type_order[g$a], type_b = type_order[g$b], n_users = N,
-           n_a = n_a[g$a], n_b = n_a[g$b], n_ab = n_ab[ix], p_b_given_a = obs[ix],
-           null_mean = apply(sims, c(1, 2), mean, na.rm = TRUE)[ix],
-           null_lo = apply(sims, c(1, 2), quantile, .025, na.rm = TRUE)[ix],
-           null_hi = apply(sims, c(1, 2), quantile, .975, na.rm = TRUE)[ix],
-           lift = lift[ix], phi = phi[ix], p_b_given_a_playlist = within[ix])
+  # users with A and B only on one playlist carrying both labels (no separate playlists of the two types)
+  same <- function(a, b){
+    sep_a <- rowsum(X[, a] * (1 - X[, b]), owner) > 0; sep_b <- rowsum(X[, b] * (1 - X[, a]), owner) > 0
+    H[, a] & H[, b] & !(sep_a & sep_b)
   }
-  u <- seq_along(n_pl)
-  res <- bind_rows(one("all", u), purrr::map(c("2-4", "5-9", "10+"), ~ one(.x, u[stratum_of == .x]))) %>%
-    mutate(ratio_to_null = p_b_given_a / null_mean,
-           across(c(p_b_given_a, null_mean, null_lo, null_hi, ratio_to_null, lift, phi, p_b_given_a_playlist),
-                  ~ ifelse(type_a == type_b | !is.finite(.x), NA_real_, .x)),
+  n_both_pl <- crossprod(X)
+  g_all <- type_pairs_groups(n_pl)
+  pairs <- expand.grid(a = seq_along(type_order), b = seq_along(type_order)) %>% filter(a <= b)
+  one <- function(label, keep){
+    Hk <- H[keep, , drop = FALSE] * 1; g <- droplevels(g_all[keep]); N <- nrow(Hk)
+    Ng <- tabulate(g); ng <- rowsum(Hk, g)                     # group x type
+    purrr::pmap_dfr(pairs, function(a, b){
+      obs <- sum(Hk[, a] * Hk[, b])
+      e <- sum(ng[, a] * ng[, b] / Ng)
+      v <- sum(ifelse(Ng > 1, ng[, a] * ng[, b] * (Ng - ng[, a]) * (Ng - ng[, b]) / (Ng^2 * (Ng - 1)), 0))
+      tibble(stratum = label, type_a = type_order[a], type_b = type_order[b], n_users = N,
+             share_a = mean(Hk[, a]), share_b = mean(Hk[, b]), n_both = obs, expected_both = e,
+             expected_lo = e - 1.96 * sqrt(v), expected_hi = e + 1.96 * sqrt(v),
+             share_users_both_same_playlist = if(a == b || obs == 0) NA_real_ else sum(same(a, b)[keep]) / obs,
+             n_playlists_both_labels = n_both_pl[a, b])
+    })
+  }
+  st <- list("2+" = n_pl >= 2, "1+" = n_pl >= 1, "2-4" = n_pl %in% 2:4, "5-9" = n_pl %in% 5:9, "10+" = n_pl >= 10)
+  res <- purrr::imap_dfr(st, ~ one(.y, .x)) %>%
+    mutate(diagonal = type_a == type_b,
+           ratio = ifelse(diagonal | expected_both == 0, NA_real_, n_both / expected_both),
+           beyond_chance = case_when(diagonal ~ NA_character_, n_both > expected_hi ~ "more",
+                                     n_both < expected_lo ~ "less", TRUE ~ "no"),
            family_a = family_short[as.character(recode_playlists(type_a, .what = "large_cat"))],
            family_b = family_short[as.character(recode_playlists(type_b, .what = "large_cat"))]) %>%
     relocate(family_a, family_b, .after = type_b)
@@ -140,26 +141,35 @@ summarise_type_cooccurrence <- function(playlists, B = 200, seed = 20261223,
   res
 }
 
-# Heatmap of summarise_type_cooccurrence(), all users: colour = log2 of the ratio to the null, text = raw share.
-# Rows = type A (users who have it), columns = type B. Writes output/<sample>/rq2_types_users_pairs.png.
-plot_type_cooccurrence <- function(type_cooccurrence, stratum = "all",
+# Half-matrix of summarise_type_cooccurrence(), users with 2+ annotated playlists: colour and text = ratio of the
+# users with both types to the number expected by chance (bold: outside the 95% range); axis labels give each type's
+# prevalence (share of these users with >= 1 playlist of the type). Writes output/<sample>/rq2_types_users_pairs.png.
+plot_type_cooccurrence <- function(type_cooccurrence, stratum = "2+",
                                    filename = out_path("rq2_types_users_pairs.png")){
   set_ggplot_options()
-  d <- type_cooccurrence %>% filter(.data$stratum == !!stratum) %>%
-    mutate(type_a = factor(str_to_sentence(type_a), levels = rev(str_to_sentence(type_order))),
-           type_b = factor(str_to_sentence(type_b), levels = str_to_sentence(type_order)),
-           l2 = pmax(pmin(log2(ratio_to_null), 1), -1))
-  gg <- ggplot(d, aes(type_b, type_a, fill = l2)) +
+  d <- type_cooccurrence %>% filter(.data$stratum == !!stratum)
+  prev <- d %>% filter(diagonal) %>% select(type = type_a, share = share_a)
+  lab <- setNames(str_glue("{str_to_sentence(prev$type)} ({scales::percent(prev$share, accuracy = 1)})"), prev$type)
+  lv <- type_order[type_order %in% names(lab)]
+  # lower triangle: rows = the later type of the pair, columns = the earlier one
+  p <- d %>% filter(!diagonal) %>%
+    mutate(row = factor(lab[type_b], levels = rev(lab[lv])), col = factor(lab[type_a], levels = lab[lv]),
+           l2 = pmax(pmin(log2(ratio), 1), -1), sig = beyond_chance != "no")
+  gg <- ggplot(p, aes(col, row, fill = l2)) +
     geom_tile(colour = "white") +
-    geom_text(aes(label = ifelse(is.na(p_b_given_a), "", scales::percent(p_b_given_a, accuracy = 1))), size = 3.2) +
+    geom_text(aes(label = ifelse(is.na(ratio), "", sprintf("\u00d7%.2f", ratio)),
+                  fontface = ifelse(sig, "bold", "plain")), size = 3.2) +
     scale_fill_gradient2(low = "#5B9BBD", mid = "grey97", high = "#B76271", midpoint = 0, na.value = "grey85",
-                         limits = c(-1, 1), labels = function(x) paste0("\u00d7", signif(2^x, 2)),
-                         name = "Against the\nnull (same\nnumber of\nplaylists)") +
-    labs(x = "...who also have a playlist of type B", y = "Users with a playlist of type A...",
-         caption = "Text: share of users with A who also have B.\nColour: that share over its value when the playlists are dealt out at random among users (each keeps their number of playlists).") +
+                         limits = c(-1, 1), breaks = c(-1, -.5, 0, .5, 1),
+                         labels = function(x) paste0("\u00d7", signif(2^x, 2)), name = "Users with both\ntypes, against\nchance") +
+    scale_x_discrete(guide = guide_axis(angle = 30)) +
+    labs(x = NULL, y = NULL,
+         caption = paste0("Users with 2+ annotated playlists. Users with a playlist of each of the two types, divided by the number expected\n",
+                          "if, among users with the same number of playlists, having one type said nothing about having the other.\n",
+                          "Bold: outside the 95% range under that assumption. In brackets: share of users with a playlist of the type.")) +
     theme(panel.grid = element_blank(), plot.caption = element_text(hjust = 0))
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
-  ggsave(filename, gg, width = 9, height = 7, bg = "white")
+  ggsave(filename, gg, width = 10, height = 7.5, bg = "white")
   filename
 }
 
