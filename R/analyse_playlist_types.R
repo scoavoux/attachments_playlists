@@ -184,10 +184,11 @@ plot_type_cooccurrence <- function(type_cooccurrence, stratum = "2+",
                       name = "Against\nchance") +
     scale_x_discrete(guide = guide_axis(angle = 30)) +
     labs(x = NULL, y = NULL,
-         caption = str_glue("Users with {stratum} annotated playlists. Two different playlists of the same user: how often one is of each type, divided by\n",
-                            "the same for two playlists drawn at random among users with the same number of playlists. Diagonal: both playlists of the type.\n",
-                            "Bold: 95% bootstrap range excludes 1. In brackets: share of users with a playlist of the type.")) +
-    theme(panel.grid = element_blank(), plot.caption = element_text(hjust = 0))
+         caption = str_glue("Users with {stratum} annotated playlists. Two different playlists of the same user: how often one is of each type,\n",
+                            "divided by the same for two playlists drawn at random among users with the same number of playlists.\n",
+                            "Diagonal: both playlists of the type. Bold: 95% bootstrap range excludes 1.\n",
+                            "In brackets: share of users with a playlist of the type.")) +
+    theme(panel.grid = element_blank(), plot.caption = element_text(hjust = 0), plot.caption.position = "plot")
   dir.create(dirname(filename), recursive = TRUE, showWarnings = FALSE)
   ggsave(filename, gg, width = 10.5, height = 7.5, bg = "white")
   filename

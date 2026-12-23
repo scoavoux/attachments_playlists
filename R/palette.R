@@ -13,7 +13,7 @@ context_colours <- c("Organic" = "#1C6589", "Editorial" = "#D19853", "Algorithmi
 
 # Detailed source of play: the four organic sources are shades of the organic blue; editorial and algorithmic keep
 # their context colour (labels of stream_source_labels)
-source_colours <- c("Favourites (loved tracks)" = "#0B3550", "Own playlists" = "#1C6589",
+source_colours <- c("Favourites (liked songs)" = "#0B3550", "Own playlists" = "#1C6589",
                     "Library: album / artist pages, collection" = "#5B9BBD", "Search" = "#A3CBDF",
                     "Algorithmic" = "#BA91D8", "Editorial playlists" = "#D19853",
                     "Other / unknown" = "grey70", "All" = "grey15")
